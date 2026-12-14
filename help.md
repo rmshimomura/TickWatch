@@ -9,9 +9,10 @@ The same fields are used by `[[rules]]` and by `[[lists.rules]]` (a list rule ha
 | Field | Values | Notes |
 |---|---|---|
 | `symbol` | `"MU"` | Required in `[[rules]]`, not used in lists. Any Yahoo Finance ticker; stored uppercase. |
-| `kind` | `price` (default), `rsi`, `macd_signal`, `macd_zero` | See below. |
+| `alert` | `buy`, `sell`, `warn` (default) | What the alert means: sets the title (`TickWatch BUY`), the ntfy emoji and the webhook `alert` field. On a list, set it on the `[[lists]]` entry; inside `[[lists.rules]]` it is ignored. |
+| `kind` | `price` (default), `rsi`, `macd_signal`, `macd_zero`, `macd_hist_change` | See below. |
 | `condition` | `above`, `below` | Required. |
-| `target_price` | number (alias `target`) | Required for `price` and `rsi`. Ignored by MACD rules. |
+| `target_price` | number (alias `target`) | Required for `price` and `rsi`. For `macd_hist_change` it is a % (default 0). Ignored by the other MACD rules. |
 | `enabled` | `true` (default), `false` | Turns one rule off without deleting it. |
 
 ## Rule kinds
@@ -22,6 +23,9 @@ The same fields are used by `[[rules]]` and by `[[lists.rules]]` (a list rule ha
 | `rsi` | `above`: RSI(14) ≥ target. `below`: RSI(14) < target. | yes, 0–100 | `HCA` below `30` (oversold) |
 | `macd_signal` | `above`: MACD line ≥ signal line. `below`: MACD line < signal line. | no | bullish cross: `above` |
 | `macd_zero` | `above`: MACD line ≥ 0. `below`: MACD line < 0. | no | `META` below zero |
+| `macd_hist_change` | The MACD histogram (MACD − signal) changed by a % since yesterday's close: `(today − yesterday) / abs(yesterday)`. `below` `-10`: fell 10% or more. | optional, a %, default 0 | histogram fell 10% |
+
+`macd_hist_change` is only meaningful when the histogram is well away from zero (0.02 → 0.015 is already a 25% drop). Pair it with `macd_signal above` in a `match = "all"` list to catch an uptrend that is losing steam (a SELL). If yesterday's histogram is exactly 0, the rule is skipped for that run.
 
 "Crossed" in an alert means the condition just became true. A rule is a state check, so if it is already true on the very first run, it fires right away.
 
@@ -50,6 +54,7 @@ A symbol with too little history (a recent IPO) is skipped for those rules, and 
 name = "Semis"                       # unique, shown in the notification title
 symbols = ["MU", "AMD", "NVDA"]      # about 30 at most; duplicates are ignored
 match = "each"                       # "each" (default) or "all"
+alert = "warn"                       # "buy", "sell" or "warn" (default)
 enabled = true                       # optional
 
   [[lists.rules]]

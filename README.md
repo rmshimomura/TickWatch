@@ -70,7 +70,7 @@ If `--test-notify` shows nothing, check Windows Settings → System → Notifica
 
 ## Rules
 
-See `config-example.toml` for a commented example of every option, and [help.md](help.md) for what each rule kind and indicator means. Each `[[rules]]` entry has `symbol`, `condition` (`above`/`below`), an optional `kind` (`price`, `rsi`, `macd_signal`, `macd_zero`), `target_price` (required for `price` and `rsi`) and `enabled`.
+See `config-example.toml` for a commented example of every option, and [help.md](help.md) for what each rule kind and indicator means. Each `[[rules]]` entry has `symbol`, `condition` (`above`/`below`), an optional `alert` (`buy`, `sell`, `warn`; default `warn`), an optional `kind` (`price`, `rsi`, `macd_signal`, `macd_zero`, `macd_hist_change`), `target_price` (required for `price` and `rsi`) and `enabled`.
 
 When rules fire:
 - A rule fires once when its condition becomes true, including on the very first run.
@@ -148,6 +148,7 @@ Body (`Content-Type: application/json`):
 ```json
 {
   "type": "rule",
+  "alert": "warn",
   "symbol": "MU",
   "kind": "rsi",
   "condition": "below",
@@ -161,9 +162,10 @@ Body (`Content-Type: application/json`):
 - `type` is `"rule"` for a single-rule alert (the body above) and `"list"` for a list digest, whose body is
   `{"type": "list", "list": "Semis", "match": "each", "message": "...", "time": "...", "alerts": [...]}`.
   Each item in `alerts` has the single-rule fields above. A failing run sends `{"type": "error", "message": "...", "time": "..."}`.
-- `kind` is `price`, `rsi`, `macd_signal` or `macd_zero`.
+- `alert` is `buy`, `sell` or `warn`. A list digest has it at the top level too, next to `type`.
+- `kind` is `price`, `rsi`, `macd_signal`, `macd_zero` or `macd_hist_change`.
 - `value` and `threshold` are strings, so decimals stay exact.
-- For MACD rules, `value` is MACD − signal (for `macd_signal`) or the MACD line (for `macd_zero`), and `threshold` is `0`.
+- For MACD rules, `value` is MACD − signal (for `macd_signal`) or the MACD line (for `macd_zero`), and `threshold` is `0`. For `macd_hist_change`, `value` is the % change of the histogram since yesterday and `threshold` is the rule's `target`.
 
 How to set one up:
 - **Try it first:** open [webhook.site](https://webhook.site), copy your unique URL into `url`, run `tickwatch.exe --test-notify`, and watch the request arrive.
