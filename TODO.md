@@ -41,7 +41,7 @@
 - [x] `git tag v0.1.0 && git push origin v0.1.0`, then confirm the Actions run and the release zip (v0.1.0 released)
 
 ## Next
-- [x] **Rule lists (v0.2.0)**: `[[lists]]` of symbols sharing a set of rules, `match = "each"` or `"all"`, one digest alert per list, plus a once-a-day history cache. Plan: [docs/plan-lists.md](docs/plan-lists.md)
+- [x] **Rule lists (v0.2.0)**: `[[lists]]` of symbols sharing a set of rules, `match = "each"` or `"all"`, one digest alert per list, plus a once-a-day history cache.
 - [ ] **Settings window** (`--settings`, built with egui): a rules table, add/delete/enable, live price/RSI/MACD next to each rule, and saving with `toml_edit` so comments are kept
 - [ ] **Reload the config in `--watch`** when `config.toml` changes, so no restart is needed
 - [ ] **CI on push/PR**: `cargo test`, `cargo clippy -D warnings`, `cargo fmt --check`
