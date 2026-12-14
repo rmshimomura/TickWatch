@@ -33,11 +33,11 @@
 
 ## Pending: before the first release
 - [x] Recreate the GitHub repo with the **SHA-1** object format, empty (no README, .gitignore or license)
-- [ ] `git branch -D backup-before-rewrite` (it still has the old email and SPEC.md)
-- [ ] `git push -u origin master`
-- [ ] Check the copyright name in `LICENSE` and the `repository` URL in `Cargo.toml`
-- [ ] Local setup: install to `C:\Tools\TickWatch`, write your own rules, set up the ntfy topic, run `--test-notify`
-- [ ] Register the Task Scheduler task and confirm it repeats every 5 minutes
+- [x] `git branch -D backup-before-rewrite` (it still has the old email and SPEC.md)
+- [x] `git push -u origin master`
+- [x] Check the copyright name in `LICENSE` and the `repository` URL in `Cargo.toml`
+- [x] Local setup: install to `C:\Tools\TickWatch`, write your own rules, set up the ntfy topic, run `--test-notify`
+- [x] Register the Task Scheduler task and confirm it repeats every 5 minutes
 - [ ] `git tag v0.1.0 && git push origin v0.1.0`, then confirm the Actions run and the release zip
 
 ## Next
