@@ -85,7 +85,9 @@ pub fn exe_dir() -> PathBuf {
 
 pub fn load(path: Option<PathBuf>) -> Result<Config> {
     let path = path.unwrap_or_else(|| exe_dir().join("config.toml"));
-    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let text = std::fs::read_to_string(&path).with_context(|| {
+        format!("reading {} (first run? copy config-example.toml to config.toml and edit it)", path.display())
+    })?;
     parse(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
@@ -107,21 +109,21 @@ mod tests {
 
     #[test]
     fn sample_config_parses() {
-        let cfg = parse(include_str!("../config.toml")).unwrap();
+        let cfg = parse(include_str!("../config-example.toml")).unwrap();
         assert!(!cfg.rules.is_empty());
         assert_eq!(cfg.market_hours.open, NaiveTime::from_hms_opt(9, 30, 0).unwrap());
     }
 
     #[test]
     fn price_rule_without_target_is_rejected() {
-        let base = include_str!("../config.toml");
+        let base = include_str!("../config-example.toml");
         let bad = format!("{base}\n[[rules]]\nsymbol = \"X\"\ncondition = \"above\"\n");
         assert!(parse(&bad).is_err());
     }
 
     #[test]
     fn notify_channels_parse() {
-        let base = include_str!("../config.toml");
+        let base = include_str!("../config-example.toml");
         let text = format!(
             "{base}\n[[notify]]\ntype = \"ntfy\"\nurl = \"https://ntfy.sh/t\"\n\n[[notify]]\ntype = \"webhook\"\nurl = \"http://x\"\n"
         );

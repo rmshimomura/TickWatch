@@ -1,0 +1,38 @@
+name: Release
+
+# Push a tag like v0.1.0 to test, build and publish tickwatch-v0.1.0-windows-x64.zip.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the release and upload the zip
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "tickwatch-${{ github.ref_name }}-windows-x64"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item target/release/tickwatch.exe, config-example.toml, README.md, LICENSE $name
+          Compress-Archive $name "$name.zip"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: tickwatch-${{ github.ref_name }}-windows-x64.zip
+          generate_release_notes: true

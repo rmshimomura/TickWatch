@@ -8,7 +8,19 @@ Windows background tool that watches US tickers through Yahoo Finance (`yfinance
 
 RSI and MACD use daily candles.
 
-## Build
+> **Disclaimer:** TickWatch uses Yahoo Finance's unofficial API. It can change, break or rate-limit without notice, and quotes may be delayed. This is not financial advice; don't rely on it for trading decisions.
+
+## Install
+
+1. Download `tickwatch-<version>-windows-x64.zip` from the [Releases](../../releases) page and unzip it to a folder, for example `C:\Tools\TickWatch\`.
+2. In that folder, copy `config-example.toml` to **`config.toml`** and edit it: set your tickers and rules, and optionally a phone channel.
+3. Run `tickwatch.exe --test-notify` to check that notifications arrive.
+
+`config.toml` holds your personal setup, so keep it out of version control (it is already in `.gitignore`). `state.json` and `alerts.log` are created next to the exe.
+
+The release build has no console window, so all output goes to `alerts.log`.
+
+## Build from source
 
 Requirements: Rust stable ≥ 1.91 with the MSVC toolchain, and the Visual Studio C++ Build Tools.
 
@@ -20,9 +32,18 @@ cargo test
 cargo build --release
 ```
 
-The binary is `target\release\tickwatch.exe`. Copy it and `config.toml` into one folder, for example `C:\Tools\TickWatch\`. `state.json` and `alerts.log` are created in that same folder.
+The binary is `target\release\tickwatch.exe`. To see log lines in the terminal, use a debug build: `cargo run -- --once --config config.toml`.
 
-The release build has no console window, so all output goes to `alerts.log`. To see log lines in the terminal, use a debug build (`cargo run -- --once --config config.toml`).
+### Publishing a release
+
+Push a version tag. GitHub Actions then runs the tests, builds the exe and attaches the zip to a new release:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Keep `version` in `Cargo.toml` in step with the tag.
 
 ## Usage
 
@@ -39,7 +60,7 @@ If `--test-notify` shows nothing, check Windows Settings → System → Notifica
 
 ## Rules
 
-See `config.toml`. Each `[[rules]]` entry has `symbol`, `condition` (`above`/`below`), an optional `kind` (`price`, `rsi`, `macd_signal`, `macd_zero`), `target_price` (required for `price` and `rsi`) and `enabled`.
+See `config-example.toml` for a commented example of every option. Each `[[rules]]` entry has `symbol`, `condition` (`above`/`below`), an optional `kind` (`price`, `rsi`, `macd_signal`, `macd_zero`), `target_price` (required for `price` and `rsi`) and `enabled`.
 
 When rules fire:
 - A rule fires once when its condition becomes true, including on the very first run.
@@ -61,7 +82,7 @@ When rules fire:
    ```toml
    [[notify]]
    type = "ntfy"
-   url = "https://ntfy.sh/tickwatch-3f9c2a7e8b5d4c1f9a0e6b2d7c4f8a1e"
+   url = "https://ntfy.sh/PASTE-YOUR-TOPIC-NAME-HERE"
    ```
 5. Run `tickwatch.exe --test-notify`. You should get both a Windows toast and a phone notification.
 
@@ -135,3 +156,7 @@ Create a task with the trigger **At log on** (your user) and the action `tickwat
 - a custom toast app name
 - configurable indicator periods and intraday indicator intervals
 - a US holiday calendar
+
+## License
+
+[MIT](LICENSE)

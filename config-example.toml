@@ -1,4 +1,4 @@
-# TickWatch config. Keep next to tickwatch.exe, or pass --config <path>.
+# TickWatch example config. Copy to config.toml next to tickwatch.exe (or pass --config <path>) and edit.
 
 mode = "once"                # "once" or "watch"; --once / --watch override it
 poll_interval_seconds = 60   # --watch only

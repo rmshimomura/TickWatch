@@ -3,3 +3,4 @@ state.json
 state.json.tmp
 alerts.log
 alerts.log.1
+config.toml
