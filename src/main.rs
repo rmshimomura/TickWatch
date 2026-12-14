@@ -44,6 +44,7 @@ async fn test_notify(http: &reqwest::Client, config: Option<PathBuf>) -> Result<
         Ok(cfg) => {
             let alert = notifier::Alert {
                 symbol: "TEST".into(),
+                alert: config::AlertKind::Warn,
                 kind: config::Kind::Price,
                 condition: config::Condition::Above,
                 value: Default::default(),
@@ -51,7 +52,7 @@ async fn test_notify(http: &reqwest::Client, config: Option<PathBuf>) -> Result<
                 message: msg.into(),
                 time: chrono::Utc::now(),
             };
-            let tag = notifier::rule_tag(alert.condition);
+            let tag = notifier::alert_tag(alert.alert);
             notifier::push(http, &cfg.notify, "TickWatch", msg, tag, &notifier::rule_payload(&alert)).await;
             log(&format!("test sent to toast + {} push channel(s)", cfg.notify.len()));
         }

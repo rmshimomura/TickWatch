@@ -42,6 +42,7 @@
 
 ## Next
 - [x] **Rule lists (v0.2.0)**: `[[lists]]` of symbols sharing a set of rules, `match = "each"` or `"all"`, one digest alert per list, plus a once-a-day history cache.
+- [x] **Alert types**: `alert = "buy" | "sell" | "warn"` per list and rule (title, emoji, webhook field), plus the `macd_hist_change` rule kind for SELL.
 - [ ] **Settings window** (`--settings`, built with egui): a rules table, add/delete/enable, live price/RSI/MACD next to each rule, and saving with `toml_edit` so comments are kept
 - [ ] **Reload the config in `--watch`** when `config.toml` changes, so no restart is needed
 - [ ] **CI on push/PR**: `cargo test`, `cargo clippy -D warnings`, `cargo fmt --check`

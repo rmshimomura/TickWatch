@@ -21,9 +21,11 @@ weekdays_only = true         # US holidays are not skipped
 # type = "webhook"           # POSTs the alert as JSON
 # url = "https://example.com/your-webhook"
 
-# kind: "price" (default) | "rsi" | "macd_signal" | "macd_zero"
+# alert (on [[lists]] / [[rules]]): "buy" | "sell" | "warn" (default); sets the title, emoji and webhook `alert`
+# kind: "price" (default) | "rsi" | "macd_signal" | "macd_zero" | "macd_hist_change"
 # condition: "above" | "below"
-# target_price (or `target`): price level for "price", RSI level for "rsi"; not used by MACD rules (they compare to 0)
+# target_price (or `target`): price level for "price", RSI level for "rsi", % change for "macd_hist_change" (default 0);
+#   not used by the other MACD rules (they compare to 0)
 # Indicators use daily candles: RSI(14), MACD(12, 26, 9).
 # An alert fires once when the condition becomes true, and again only after it has gone false.
 
@@ -46,6 +48,7 @@ condition = "above"
 
 [[lists]]
 name = "Oversold uptrend"
+alert = "buy"
 symbols = ["HCA", "VST", "META"]
 match = "all"
 [[lists.rules]]
@@ -55,6 +58,31 @@ target = 35
 [[lists.rules]]
 kind = "macd_signal"
 condition = "above"
+
+# SELL: MACD histogram still positive but fell 10%+ since yesterday (uptrend losing steam).
+[[lists]]
+name = "Momentum fading"
+alert = "sell"
+symbols = ["HCA", "VST", "META"]
+match = "all"
+[[lists.rules]]
+kind = "macd_hist_change"
+condition = "below"
+target = -10                 # histogram fell 10% or more
+[[lists.rules]]
+kind = "macd_signal"
+condition = "above"          # histogram still positive
+
+# WARN: daily RSI above 70 (overbought).
+[[lists]]
+name = "Overbought"
+alert = "warn"
+symbols = ["HCA", "VST", "META"]
+match = "each"
+[[lists.rules]]
+kind = "rsi"
+condition = "above"
+target = 70
 
 # Individual rules (one alert per rule):
 
