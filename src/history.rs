@@ -22,6 +22,15 @@ pub fn store(cache: &mut Cache, sym: &str, today: NaiveDate, mut candles: Vec<(N
     cache.insert(sym.to_string(), Entry { date: today, closes: candles.into_iter().map(|(_, c)| c).collect() });
 }
 
+/// Closes for indicators: `fetched` (candles just downloaded, `None` when the cache is fresh)
+/// goes into the cache first, then the live price is appended as today's close.
+pub fn closes(cache: &mut Cache, sym: &str, today: NaiveDate, live: Option<f64>, fetched: Option<Vec<(NaiveDate, f64)>>) -> Vec<f64> {
+    if let Some(c) = fetched {
+        store(cache, sym, today, c);
+    }
+    with_live(&cache[sym].closes, live)
+}
+
 /// Cached closes plus the live price as today's close.
 // shortcut: on a non-trading day the live price repeats the last close, upgrade if market_hours is turned off
 pub fn with_live(closes: &[f64], live: Option<f64>) -> Vec<f64> {
@@ -44,6 +53,15 @@ mod tests {
         assert_eq!(c["MU"].closes, [1.0, 2.0], "sorted, today's candle dropped");
         assert!(is_fresh(&c, "MU", day(14)), "same day reuses the cache");
         assert!(!is_fresh(&c, "MU", day(15)), "next day refetches");
+    }
+
+    #[test]
+    fn closes_fetches_only_when_stale() {
+        let mut c = Cache::new();
+        let fetched = vec![(day(10), 1.0), (day(11), 2.0), (day(14), 9.0)];
+        assert_eq!(closes(&mut c, "MU", day(14), Some(3.0), Some(fetched)), [1.0, 2.0, 3.0]);
+        assert!(is_fresh(&c, "MU", day(14)));
+        assert_eq!(closes(&mut c, "MU", day(14), Some(4.0), None), [1.0, 2.0, 4.0], "cache reused, new live price");
     }
 
     #[test]

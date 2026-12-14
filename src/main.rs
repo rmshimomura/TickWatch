@@ -92,8 +92,12 @@ async fn run(cli: Cli) -> Result<()> {
         Mode::Once => {
             log("run --once");
             monitor::run_once(&client, &http, &cfg, &mut state, &mut hist).await?;
-            state::save(&hist_path, &hist)?;
-            state::save(&state_path, &state)
+            // State first: a failed cache write must not make fired alerts repeat.
+            let saved = state::save(&state_path, &state);
+            if let Err(e) = state::save(&hist_path, &hist) {
+                log(&format!("history.json not saved: {e:#}"));
+            }
+            saved
         }
         Mode::Watch => {
             log(&format!("watch started, every {}s", cfg.poll_interval_seconds));
@@ -104,7 +108,12 @@ async fn run(cli: Cli) -> Result<()> {
                 tokio::select! {
                     _ = tick.tick() => {
                         let result = match monitor::run_once(&client, &http, &cfg, &mut state, &mut hist).await {
-                            Ok(()) => state::save(&hist_path, &hist).and_then(|()| state::save(&state_path, &state)),
+                            Ok(()) => {
+                                if let Err(e) = state::save(&hist_path, &hist) {
+                                    log(&format!("history.json not saved: {e:#}"));
+                                }
+                                state::save(&state_path, &state)
+                            }
                             Err(e) => Err(e),
                         };
                         if let Err(e) = result {
