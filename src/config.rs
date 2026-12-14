@@ -48,6 +48,7 @@ pub struct MarketHours {
 }
 
 #[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct List {
     pub name: String,
     pub symbols: Vec<String>,
@@ -82,6 +83,7 @@ pub enum AlertKind {
 }
 
 #[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct Rule {
     #[serde(default)]
     pub symbol: String,
@@ -199,6 +201,8 @@ kind = \"macd_hist_change\"
 condition = \"below\"
 ");
         assert!(parse(&hist).is_ok(), "macd_hist_change needs no target");
+        assert!(parse(&format!("{hist}targt = -10
+")).is_err(), "typo'd key is rejected");
     }
 
     #[test]
