@@ -1,4 +1,4 @@
-use crate::config::{Condition, Config, Kind, MarketHours, Rule};
+﻿use crate::config::{Condition, Config, Kind, MarketHours, Rule};
 use crate::indicators::{macd, rsi};
 use crate::notifier::{Alert, log, notify, push};
 use crate::state::{self, RuleState, State};
@@ -75,7 +75,7 @@ pub async fn run_once(client: &YfClient, http: &reqwest::Client, cfg: &Config, s
             continue;
         };
         let st = state.entry(state::key(r)).or_default();
-        if evaluate(r.condition, metric, threshold, st, now, cooldown) {
+        if evaluate(is_past(r.condition, metric, threshold), metric, st, now, cooldown) {
             log(&format!("ALERT {msg}"));
             if let Err(e) = notify("TickWatch alert", &msg) {
                 log(&format!("toast failed: {e:#}"));
@@ -158,21 +158,17 @@ pub fn market_open(mh: &MarketHours, now: DateTime<Utc>) -> bool {
     (mh.open..mh.close).contains(&local.time())
 }
 
-/// Fires when the metric is past the threshold, the rule is armed and the cooldown has passed.
-/// The rule re-arms only once the metric is back on the other side.
-pub fn evaluate(
-    cond: Condition,
-    metric: Decimal,
-    threshold: Decimal,
-    st: &mut RuleState,
-    now: DateTime<Utc>,
-    cooldown: Duration,
-) -> bool {
-    st.last_seen_price = Some(metric);
-    let past = match cond {
+pub fn is_past(cond: Condition, metric: Decimal, threshold: Decimal) -> bool {
+    match cond {
         Condition::Above => metric >= threshold,
         Condition::Below => metric < threshold,
-    };
+    }
+}
+
+/// Fires when `past` is true, the rule is armed and the cooldown has passed.
+/// The rule re-arms only once `past` goes false.
+pub fn evaluate(past: bool, metric: Decimal, st: &mut RuleState, now: DateTime<Utc>, cooldown: Duration) -> bool {
+    st.last_seen_price = Some(metric);
     if !past {
         st.triggered_active = false;
         return false;
@@ -199,14 +195,18 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 12, 14, 15, 0, 0).unwrap() + Duration::minutes(min)
     }
 
+    fn ev(cond: Condition, metric: i64, threshold: i64, st: &mut RuleState, now: DateTime<Utc>, cd: Duration) -> bool {
+        evaluate(is_past(cond, d(metric), d(threshold)), d(metric), st, now, cd)
+    }
+
     #[test]
     fn fires_once_then_rearms_on_cross_back() {
         let mut st = RuleState::default();
         let cd = Duration::minutes(0);
-        assert!(evaluate(Condition::Above, d(201), d(200), &mut st, t(0), cd), "fires on first run");
-        assert!(!evaluate(Condition::Above, d(205), d(200), &mut st, t(5), cd), "no re-fire while past");
-        assert!(!evaluate(Condition::Above, d(199), d(200), &mut st, t(10), cd), "cross back re-arms");
-        assert!(evaluate(Condition::Above, d(200), d(200), &mut st, t(15), cd), "fires again");
+        assert!(ev(Condition::Above, 201, 200, &mut st, t(0), cd), "fires on first run");
+        assert!(!ev(Condition::Above, 205, 200, &mut st, t(5), cd), "no re-fire while past");
+        assert!(!ev(Condition::Above, 199, 200, &mut st, t(10), cd), "cross back re-arms");
+        assert!(ev(Condition::Above, 200, 200, &mut st, t(15), cd), "fires again");
         assert_eq!(st.last_seen_price, Some(d(200)));
     }
 
@@ -214,10 +214,10 @@ mod tests {
     fn cooldown_blocks_refire_until_expired() {
         let mut st = RuleState::default();
         let cd = Duration::minutes(30);
-        assert!(evaluate(Condition::Below, d(29), d(30), &mut st, t(0), cd));
-        assert!(!evaluate(Condition::Below, d(31), d(30), &mut st, t(5), cd));
-        assert!(!evaluate(Condition::Below, d(29), d(30), &mut st, t(10), cd), "still cooling down");
-        assert!(evaluate(Condition::Below, d(29), d(30), &mut st, t(31), cd), "cooldown over, still armed");
+        assert!(ev(Condition::Below, 29, 30, &mut st, t(0), cd));
+        assert!(!ev(Condition::Below, 31, 30, &mut st, t(5), cd));
+        assert!(!ev(Condition::Below, 29, 30, &mut st, t(10), cd), "still cooling down");
+        assert!(ev(Condition::Below, 29, 30, &mut st, t(31), cd), "cooldown over, still armed");
     }
 
     #[test]
