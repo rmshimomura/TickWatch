@@ -1,7 +1,7 @@
 use crate::config::{Condition, Config, Kind, List, Match, MarketHours, Rule};
 use crate::history::{self, Cache};
 use crate::indicators::{macd, rsi};
-use crate::notifier::{Alert, log, notify, push, rule_payload, rule_tag};
+use crate::notifier::{Alert, alert_name, alert_tag, log, notify, push, rule_payload};
 use crate::state::{self, RuleState, State};
 use anyhow::Result;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
@@ -15,6 +15,8 @@ use yfinance_rs::{HistoryBuilder, Interval, Range, YfClient};
 struct Indicators {
     rsi: Option<f64>,
     macd: Option<(f64, f64)>,
+    /// MACD as of yesterday's close.
+    macd_prev: Option<(f64, f64)>,
 }
 
 type Prices = HashMap<String, (Decimal, String)>;
@@ -106,7 +108,7 @@ pub async fn run_once(
         };
         let live = prices.get(&sym).filter(|_| traded_today.contains(&sym)).and_then(|(p, _)| p.to_f64());
         let closes = history::closes(hist, &sym, today, live, fetched);
-        ind.insert(sym, Some(Indicators { rsi: rsi(&closes, 14), macd: macd(&closes) }));
+        ind.insert(sym, Some(Indicators { rsi: rsi(&closes, 14), macd: macd(&closes), macd_prev: macd(&closes[..closes.len().saturating_sub(1)]) }));
     }
 
     for sym in &symbols {
@@ -132,12 +134,14 @@ pub async fn run_once(
         };
         let st = state.entry(state::key(r)).or_default();
         if evaluate(is_past(r.condition, m.metric, m.threshold), st, now, cooldown) {
-            log(&format!("ALERT {}", m.msg));
-            if let Err(e) = notify("TickWatch alert", &m.msg) {
+            let title = format!("TickWatch {}", alert_name(r.alert));
+            log(&format!("ALERT {} {}", alert_name(r.alert), m.msg));
+            if let Err(e) = notify(&title, &m.msg) {
                 log(&format!("toast failed: {e:#}"));
             }
             let alert = Alert {
                 symbol: r.symbol.clone(),
+                alert: r.alert,
                 kind: r.kind,
                 condition: r.condition,
                 value: m.metric,
@@ -145,7 +149,7 @@ pub async fn run_once(
                 message: m.msg,
                 time: now,
             };
-            push(http, &cfg.notify, "TickWatch alert", &alert.message, rule_tag(r.condition), &rule_payload(&alert)).await;
+            push(http, &cfg.notify, &title, &alert.message, alert_tag(r.alert), &rule_payload(&alert)).await;
         }
     }
 
@@ -156,11 +160,11 @@ pub async fn run_once(
             continue;
         }
         let d = digest(l, &active, hits, now);
-        log(&format!("ALERT {}: {}", d.title, d.text.replace('\n', " | ")));
+        log(&format!("ALERT {} {}: {}", alert_name(l.alert), l.name, d.text.replace('\n', " | ")));
         if let Err(e) = notify(&d.title, &toast_body(&d.text)) {
             log(&format!("toast failed: {e:#}"));
         }
-        push(http, &cfg.notify, &d.title, &d.text, "bar_chart", &d.payload).await;
+        push(http, &cfg.notify, &d.title, &d.text, alert_tag(l.alert), &d.payload).await;
     }
     let keys = config_keys(cfg);
     state.retain(|k, _| keys.contains(k));
@@ -279,6 +283,7 @@ fn digest(l: &List, rules: &[&Rule], hits: Vec<Hit>, now: DateTime<Utc>) -> Dige
         .into_iter()
         .map(|h| Alert {
             symbol: h.symbol,
+            alert: l.alert,
             kind: rules[h.ri].kind,
             condition: rules[h.ri].condition,
             value: h.m.metric,
@@ -288,8 +293,8 @@ fn digest(l: &List, rules: &[&Rule], hits: Vec<Hit>, now: DateTime<Utc>) -> Dige
         })
         .collect();
     let payload =
-        json!({ "type": "list", "list": l.name, "match": l.match_mode, "message": text, "time": now, "alerts": alerts });
-    Digest { title: format!("TickWatch: {}", l.name), text, payload }
+        json!({ "type": "list", "alert": l.alert, "list": l.name, "match": l.match_mode, "message": text, "time": now, "alerts": alerts });
+    Digest { title: format!("TickWatch {}: {}", alert_name(l.alert), l.name), text, payload }
 }
 
 /// Windows toasts show about 4 lines; the full text still goes to ntfy and the webhook.
@@ -354,6 +359,26 @@ fn measure(r: &Rule, prices: &Prices, ind: &IndicatorMap) -> Option<Measured> {
                 format!("MACD crossed {dir} zero"),
                 "MACD",
                 format!("{m:.2}"),
+            )
+        }
+        Kind::MacdHistChange => {
+            let i = indicators()?;
+            let (m, s) = i.macd?;
+            let (pm, ps) = i.macd_prev?;
+            let (h, ph) = (m - s, pm - ps);
+            if ph == 0.0 {
+                return None; // % change from zero is undefined
+            }
+            let pct = (h - ph) / ph.abs() * 100.0;
+            let t = r.target_price.unwrap_or_default();
+            let verb = if pct < 0.0 { "fell" } else { "rose" };
+            (
+                dec(pct),
+                t,
+                format!("{sym} MACD histogram {verb} {:.1}% ({ph:.2} → {h:.2})", pct.abs()),
+                format!("MACD histogram change {dir} {t}%"),
+                "MACD hist",
+                format!("{pct:.1}% ({ph:.2} → {h:.2})"),
             )
         }
     };
@@ -459,7 +484,7 @@ mod tests {
     }
 
     fn rule(kind: Kind, condition: Condition, target: Option<i64>) -> Rule {
-        Rule { symbol: String::new(), kind, condition, target_price: target.map(d), enabled: true }
+        Rule { symbol: String::new(), alert: Default::default(), kind, condition, target_price: target.map(d), enabled: true }
     }
 
     fn list(mode: Match, symbols: &[&str], rules: Vec<Rule>) -> List {
@@ -467,6 +492,7 @@ mod tests {
             name: "Semis".into(),
             symbols: symbols.iter().map(|s| s.to_string()).collect(),
             match_mode: mode,
+            alert: Default::default(),
             rules,
             enabled: true,
         }
@@ -475,7 +501,7 @@ mod tests {
     /// RSI per symbol (MACD fixed at 0.42 vs signal 0.31, i.e. above), no prices.
     fn ind(rsis: &[(&str, f64)]) -> IndicatorMap {
         rsis.iter()
-            .map(|(s, v)| (s.to_string(), Some(Indicators { rsi: Some(*v), macd: Some((0.42, 0.31)) })))
+            .map(|(s, v)| (s.to_string(), Some(Indicators { rsi: Some(*v), macd: Some((0.42, 0.31)), macd_prev: None })))
             .collect()
     }
 
@@ -503,7 +529,9 @@ mod tests {
             dg.text,
             "RSI(14) below 30: MU 28.1\nMACD crossed above signal: MU 0.42 vs signal 0.31, AMD 0.42 vs signal 0.31"
         );
-        assert_eq!(dg.title, "TickWatch: Semis");
+        assert_eq!(dg.title, "TickWatch WARN: Semis");
+        assert_eq!(dg.payload["alert"], "warn");
+        assert_eq!(dg.payload["alerts"][0]["alert"], "warn");
         assert_eq!((dg.payload["type"].as_str(), dg.payload["match"].as_str()), (Some("list"), Some("each")));
         assert_eq!(dg.payload["alerts"].as_array().unwrap().len(), 3);
         assert!(run(&l, &i, &mut state, 5).is_empty(), "already alerted symbols are not repeated");
@@ -581,6 +609,42 @@ mod tests {
         let m = measure(&z, &prices, &ind(&[("MU", 50.0)])).unwrap();
         assert_eq!(m.msg, "MU MACD crossed above zero (MACD 0.42)");
         assert!(is_past(z.condition, m.metric, m.threshold));
+    }
+
+    fn hist_ind(now: (f64, f64), prev: Option<(f64, f64)>) -> IndicatorMap {
+        [("MU".to_string(), Some(Indicators { rsi: None, macd: Some(now), macd_prev: prev }))].into()
+    }
+
+    fn hist_rule(target: i64) -> Rule {
+        Rule { symbol: "MU".into(), ..rule(Kind::MacdHistChange, Condition::Below, Some(target)) }
+    }
+
+    #[test]
+    fn macd_hist_change_measures_percent_move() {
+        let r = hist_rule(-10);
+        let prices = Prices::new();
+        // histogram 0.50 -> 0.43: -14%
+        let m = measure(&r, &prices, &hist_ind((1.43, 1.0), Some((1.5, 1.0)))).unwrap();
+        assert!(is_past(r.condition, m.metric, m.threshold));
+        assert_eq!(m.msg, "MU MACD histogram fell 14.0% (0.50 → 0.43)");
+        // 0.50 -> 0.475: -5%
+        let m = measure(&r, &prices, &hist_ind((1.475, 1.0), Some((1.5, 1.0)))).unwrap();
+        assert!(!is_past(r.condition, m.metric, m.threshold));
+        // negative histogram falling further stays negative
+        let m = measure(&r, &prices, &hist_ind((0.0, 0.6), Some((0.0, 0.5)))).unwrap();
+        assert!(m.metric < Decimal::ZERO);
+        assert!(measure(&r, &prices, &hist_ind((1.0, 1.0), Some((1.0, 1.0)))).is_none(), "prev = 0");
+        assert!(measure(&r, &prices, &hist_ind((1.0, 1.0), None)).is_none(), "no data");
+    }
+
+    #[test]
+    fn sell_list_fires_only_when_both_rules_are_past() {
+        let l = list(Match::All, &["MU"], vec![hist_rule(-10), rule(Kind::MacdSignal, Condition::Above, None)]);
+        let mut state = State::new();
+        let fading = hist_ind((1.43, 1.0), Some((1.5, 1.0)));
+        assert_eq!(run(&l, &fading, &mut state, 0).len(), 2);
+        let negative = hist_ind((0.0, 0.6), Some((0.0, 0.5)));
+        assert!(run(&l, &negative, &mut state, 5).is_empty(), "histogram below zero: not a SELL");
     }
 
     #[test]

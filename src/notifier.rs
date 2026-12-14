@@ -1,4 +1,4 @@
-use crate::config::{Channel, Condition, Kind, exe_dir};
+use crate::config::{AlertKind, Channel, Condition, Kind, exe_dir};
 use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
 use rust_decimal::Decimal;
@@ -15,6 +15,7 @@ const MAX_LOG_BYTES: u64 = 1_000_000;
 #[derive(Serialize, Debug)]
 pub struct Alert {
     pub symbol: String,
+    pub alert: AlertKind,
     pub kind: Kind,
     pub condition: Condition,
     pub value: Decimal,
@@ -23,10 +24,21 @@ pub struct Alert {
     pub time: DateTime<Utc>,
 }
 
-pub fn rule_tag(c: Condition) -> &'static str {
-    match c {
-        Condition::Above => "chart_with_upwards_trend",
-        Condition::Below => "chart_with_downwards_trend",
+/// ntfy emoji tag.
+pub fn alert_tag(a: AlertKind) -> &'static str {
+    match a {
+        AlertKind::Buy => "green_circle",
+        AlertKind::Sell => "red_circle",
+        AlertKind::Warn => "warning",
+    }
+}
+
+/// Upper-case name for titles and the log.
+pub fn alert_name(a: AlertKind) -> &'static str {
+    match a {
+        AlertKind::Buy => "BUY",
+        AlertKind::Sell => "SELL",
+        AlertKind::Warn => "WARN",
     }
 }
 
@@ -174,6 +186,7 @@ mod tests {
         });
         let alert = Alert {
             symbol: "MU".into(),
+            alert: AlertKind::Warn,
             kind: Kind::Rsi,
             condition: Condition::Below,
             value: Decimal::new(284, 1),
@@ -184,7 +197,7 @@ mod tests {
         let ch = [Channel::Webhook { url }];
         push(&reqwest::Client::new(), &ch, "t", &alert.message, "tag", &rule_payload(&alert)).await;
         let req = server.join().unwrap();
-        assert!(req.starts_with("POST /hook") && req.contains(r#""type":"rule""#));
+        assert!(req.starts_with("POST /hook") && req.contains(r#""type":"rule""#) && req.contains(r#""alert":"warn""#));
         assert!(req.contains(r#""symbol":"MU""#) && req.contains(r#""kind":"rsi""#));
         assert!(req.contains(r#""condition":"below""#) && req.contains(r#""value":"28.4""#));
     }

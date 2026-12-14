@@ -53,6 +53,8 @@ pub struct List {
     pub symbols: Vec<String>,
     #[serde(rename = "match", default)]
     pub match_mode: Match,
+    #[serde(default)]
+    pub alert: AlertKind,
     /// Same fields as a top-level rule; `symbol` is ignored and filled in per list symbol.
     pub rules: Vec<Rule>,
     #[serde(default = "enabled_default")]
@@ -69,10 +71,23 @@ pub enum Match {
     All,
 }
 
+/// What an alert means; picks the title, emoji and webhook `alert` field.
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum AlertKind {
+    Buy,
+    Sell,
+    #[default]
+    Warn,
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct Rule {
     #[serde(default)]
     pub symbol: String,
+    /// Ignored inside `[[lists.rules]]`: the list's `alert` applies.
+    #[serde(default)]
+    pub alert: AlertKind,
     #[serde(default)]
     pub kind: Kind,
     pub condition: Condition,
@@ -95,6 +110,8 @@ pub enum Kind {
     Rsi,
     MacdSignal,
     MacdZero,
+    /// % change of the MACD histogram since yesterday's close; `target` defaults to 0.
+    MacdHistChange,
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq)]
@@ -166,6 +183,22 @@ mod tests {
         let cfg = parse(include_str!("../config-example.toml")).unwrap();
         assert!(!cfg.rules.is_empty());
         assert_eq!(cfg.market_hours.open, NaiveTime::from_hms_opt(9, 30, 0).unwrap());
+    }
+
+    #[test]
+    fn alert_kind_defaults_to_warn_and_parses() {
+        let base = include_str!("../config-example.toml");
+        let cfg = parse(&format!("{base}{LIST}{LIST_RULE}")).unwrap();
+        assert_eq!(cfg.lists.last().unwrap().alert, AlertKind::Warn);
+        let cfg = parse(&format!("{base}{}{LIST_RULE}", LIST.replace("match", "alert = \"sell\"
+match"))).unwrap();
+        assert_eq!(cfg.lists.last().unwrap().alert, AlertKind::Sell);
+        let hist = format!("{base}{LIST}
+[[lists.rules]]
+kind = \"macd_hist_change\"
+condition = \"below\"
+");
+        assert!(parse(&hist).is_ok(), "macd_hist_change needs no target");
     }
 
     #[test]
