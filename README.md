@@ -6,7 +6,7 @@ Windows background tool that watches US tickers through Yahoo Finance (`yfinance
 - the MACD line crossing its signal line
 - the MACD line crossing zero
 
-RSI and MACD use daily candles.
+RSI and MACD use daily candles. Rules can be set one by one, or applied to a whole [list](#lists) of symbols with one digest notification. See [help.md](help.md) for every rule, indicator and option.
 
 > **Disclaimer:** TickWatch uses Yahoo Finance's unofficial API. It can change, break or rate-limit without notice, and quotes may be delayed. This is not financial advice; don't rely on it for trading decisions.
 
@@ -16,7 +16,7 @@ RSI and MACD use daily candles.
 2. In that folder, copy `config-example.toml` to **`config.toml`** and edit it: set your tickers and rules, and optionally a phone channel.
 3. Run `tickwatch.exe --test-notify` to check that notifications arrive.
 
-`config.toml` holds your personal setup, so keep it out of version control (it is already in `.gitignore`). `state.json` and `alerts.log` are created next to the exe.
+`config.toml` holds your personal setup, so keep it out of version control (it is already in `.gitignore`). `state.json`, `history.json` (a daily cache of price history) and `alerts.log` are created next to the exe, so the exe's folder must be writable.
 
 The release build has no console window, so all output goes to `alerts.log`.
 
@@ -34,13 +34,17 @@ cargo build --release
 
 The binary is `target\release\tickwatch.exe`. To see log lines in the terminal, use a debug build: `cargo run -- --once --config config.toml`.
 
+### Updating an installed copy
+
+`.\update.ps1` builds a release and copies the exe over the installed one (default folder `C:\Tools\TickWatch`, or pass `-Dest <folder>`). Your `config.toml`, state, cache, log and Task Scheduler task stay as they are. If the copy fails, a scheduled run has the exe open: retry in a few seconds.
+
 ### Publishing a release
 
 Push a version tag. GitHub Actions then runs the tests, builds the exe and attaches the zip to a new release:
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 Keep `version` in `Cargo.toml` in step with the tag.
@@ -60,7 +64,7 @@ If `--test-notify` shows nothing, check Windows Settings → System → Notifica
 
 ## Rules
 
-See `config-example.toml` for a commented example of every option. Each `[[rules]]` entry has `symbol`, `condition` (`above`/`below`), an optional `kind` (`price`, `rsi`, `macd_signal`, `macd_zero`), `target_price` (required for `price` and `rsi`) and `enabled`.
+See `config-example.toml` for a commented example of every option, and [help.md](help.md) for what each rule kind and indicator means. Each `[[rules]]` entry has `symbol`, `condition` (`above`/`below`), an optional `kind` (`price`, `rsi`, `macd_signal`, `macd_zero`), `target_price` (required for `price` and `rsi`) and `enabled`.
 
 When rules fire:
 - A rule fires once when its condition becomes true, including on the very first run.
@@ -185,7 +189,9 @@ The `market_hours` block in `config.toml` also skips runs outside 09:30–16:00 
 
 Create a task with the trigger **At log on** (your user) and the action `tickwatch.exe --watch`, using the same "Start in" folder and **Run only when user is logged on**. It polls every `poll_interval_seconds` and still respects `market_hours`.
 
-## Not in v1
+## Not supported yet
+
+See [help.md](help.md) for the full list. The main gaps:
 
 - `--stream` (live WebSocket ticks)
 - a custom toast app name
