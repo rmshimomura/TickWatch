@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod history;
 mod indicators;
 mod monitor;
 mod notifier;
@@ -50,7 +51,8 @@ async fn test_notify(http: &reqwest::Client, config: Option<PathBuf>) -> Result<
                 message: msg.into(),
                 time: chrono::Utc::now(),
             };
-            notifier::push(http, &cfg.notify, &alert).await;
+            let tag = notifier::rule_tag(alert.condition);
+            notifier::push(http, &cfg.notify, "TickWatch", msg, tag, &notifier::rule_payload(&alert)).await;
             log(&format!("test sent to toast + {} push channel(s)", cfg.notify.len()));
         }
         Err(e) => log(&format!("test toast sent; push channels skipped, config not loaded: {e:#}")),
@@ -83,11 +85,14 @@ async fn run(cli: Cli) -> Result<()> {
     let client = YfClient::builder().timeout(Duration::from_secs(20)).build()?;
     let state_path = config::exe_dir().join("state.json");
     let mut state = state::load(&state_path);
+    let hist_path = config::exe_dir().join("history.json");
+    let mut hist: history::Cache = state::load(&hist_path);
 
     match mode {
         Mode::Once => {
             log("run --once");
-            monitor::run_once(&client, &http, &cfg, &mut state).await?;
+            monitor::run_once(&client, &http, &cfg, &mut state, &mut hist).await?;
+            state::save(&hist_path, &hist)?;
             state::save(&state_path, &state)
         }
         Mode::Watch => {
@@ -98,8 +103,8 @@ async fn run(cli: Cli) -> Result<()> {
             loop {
                 tokio::select! {
                     _ = tick.tick() => {
-                        let result = match monitor::run_once(&client, &http, &cfg, &mut state).await {
-                            Ok(()) => state::save(&state_path, &state),
+                        let result = match monitor::run_once(&client, &http, &cfg, &mut state, &mut hist).await {
+                            Ok(()) => state::save(&hist_path, &hist).and_then(|()| state::save(&state_path, &state)),
                             Err(e) => Err(e),
                         };
                         if let Err(e) = result {

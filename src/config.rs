@@ -3,6 +3,7 @@ use chrono::NaiveTime;
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -18,7 +19,11 @@ pub struct Config {
     pub poll_interval_seconds: u64,
     pub cooldown_minutes: i64,
     pub market_hours: MarketHours,
+    #[serde(default)]
     pub rules: Vec<Rule>,
+    /// Named symbol sets sharing one set of rules; each list sends one digest per run.
+    #[serde(default)]
+    pub lists: Vec<List>,
     /// Extra channels on top of the Windows toast.
     #[serde(default)]
     pub notify: Vec<Channel>,
@@ -42,13 +47,37 @@ pub struct MarketHours {
     pub weekdays_only: bool,
 }
 
+#[derive(Deserialize, Debug)]
+pub struct List {
+    pub name: String,
+    pub symbols: Vec<String>,
+    #[serde(rename = "match", default)]
+    pub match_mode: Match,
+    /// Same fields as a top-level rule; `symbol` is ignored and filled in per list symbol.
+    pub rules: Vec<Rule>,
+    #[serde(default = "enabled_default")]
+    pub enabled: bool,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Match {
+    /// Every rule alerts on its own, for every symbol.
+    #[default]
+    Each,
+    /// Alert only when a symbol meets every rule at the same moment.
+    All,
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct Rule {
+    #[serde(default)]
     pub symbol: String,
     #[serde(default)]
     pub kind: Kind,
     pub condition: Condition,
     /// Required for `price` and `rsi`; MACD rules always compare against 0.
+    #[serde(alias = "target")]
     pub target_price: Option<Decimal>,
     #[serde(default = "enabled_default")]
     pub enabled: bool,
@@ -91,14 +120,39 @@ pub fn load(path: Option<PathBuf>) -> Result<Config> {
     parse(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
+fn check_target(r: &Rule, who: &str) -> Result<()> {
+    if matches!(r.kind, Kind::Price | Kind::Rsi) && r.target_price.is_none() {
+        bail!("{who} ({:?}) needs target_price", r.kind);
+    }
+    Ok(())
+}
+
 fn parse(text: &str) -> Result<Config> {
     let mut cfg: Config = toml::from_str(text)?;
     for r in &mut cfg.rules {
-        r.symbol.make_ascii_uppercase(); // quotes come back uppercase
-
-        if matches!(r.kind, Kind::Price | Kind::Rsi) && r.target_price.is_none() {
-            bail!("rule {} ({:?}) needs target_price", r.symbol, r.kind);
+        if r.symbol.is_empty() {
+            bail!("a [[rules]] entry needs a symbol");
         }
+        r.symbol.make_ascii_uppercase(); // quotes come back uppercase
+        check_target(r, &format!("rule {}", r.symbol))?;
+    }
+    let mut names = HashSet::new();
+    for l in &mut cfg.lists {
+        if l.name.trim().is_empty() || !names.insert(l.name.clone()) {
+            bail!("list names must be non-empty and unique (got {:?})", l.name);
+        }
+        if l.symbols.is_empty() || l.rules.is_empty() {
+            bail!("list {} needs symbols and rules", l.name);
+        }
+        let mut seen = HashSet::new();
+        l.symbols.iter_mut().for_each(|s| s.make_ascii_uppercase());
+        l.symbols.retain(|s| seen.insert(s.clone()));
+        for r in &l.rules {
+            check_target(r, &format!("list {} rule", l.name))?;
+        }
+    }
+    if cfg.rules.is_empty() && cfg.lists.is_empty() {
+        bail!("config has no [[rules]] or [[lists]]");
     }
     Ok(cfg)
 }
@@ -130,5 +184,30 @@ mod tests {
         let cfg = parse(&text).unwrap();
         assert!(matches!(&cfg.notify[0], Channel::Ntfy { url, token: None } if url == "https://ntfy.sh/t"));
         assert!(matches!(&cfg.notify[1], Channel::Webhook { .. }));
+    }
+
+    const LIST: &str = "\n[[lists]]\nname = \"Semis\"\nsymbols = [\"mu\", \"AMD\", \"MU\"]\nmatch = \"all\"\n";
+    const LIST_RULE: &str = "\n[[lists.rules]]\nkind = \"rsi\"\ncondition = \"below\"\ntarget = 30\n";
+
+    #[test]
+    fn list_parses_with_target_alias() {
+        let base = include_str!("../config-example.toml");
+        let cfg = parse(&format!("{base}{LIST}{LIST_RULE}")).unwrap();
+        let l = &cfg.lists[0];
+        assert_eq!((l.match_mode, l.enabled), (Match::All, true));
+        assert_eq!(l.symbols, ["MU", "AMD"], "uppercased and deduplicated");
+        assert_eq!(l.rules[0].target_price, Some(Decimal::from(30)));
+    }
+
+    #[test]
+    fn bad_lists_are_rejected() {
+        let base = include_str!("../config-example.toml");
+        let no_rules = format!("{base}{LIST}");
+        let no_symbols = format!("{base}\n[[lists]]\nname = \"X\"\nsymbols = []{LIST_RULE}");
+        let dup = format!("{base}{LIST}{LIST_RULE}{LIST}{LIST_RULE}");
+        let no_target = format!("{base}{LIST}\n[[lists.rules]]\nkind = \"rsi\"\ncondition = \"below\"\n");
+        for bad in [no_rules, no_symbols, dup, no_target] {
+            assert!(parse(&bad).is_err());
+        }
     }
 }

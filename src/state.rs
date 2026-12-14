@@ -3,6 +3,7 @@ use crate::notifier::log;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -18,25 +19,30 @@ pub struct RuleState {
 
 pub type State = HashMap<String, RuleState>;
 
-/// Editing any part of a rule gives it a fresh state.
-pub fn key(r: &Rule) -> String {
+/// The rule without its symbol; editing any part of it gives it a fresh state.
+pub fn sig(r: &Rule) -> String {
     let target = r.target_price.map(|t| t.normalize().to_string()).unwrap_or_default();
-    format!("{}|{:?}|{:?}|{}", r.symbol, r.kind, r.condition, target)
+    format!("{:?}|{:?}|{}", r.kind, r.condition, target)
 }
 
-pub fn load(path: &Path) -> State {
+pub fn key(r: &Rule) -> String {
+    format!("{}|{}", r.symbol, sig(r))
+}
+
+/// Reads a JSON file (state.json, history.json); a missing or broken one gives an empty value.
+pub fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
     let Ok(text) = std::fs::read_to_string(path) else {
-        return State::new();
+        return T::default();
     };
     serde_json::from_str(&text).unwrap_or_else(|e| {
         // A broken file must not block every future run; worst case is one repeated alert.
-        log(&format!("state.json unreadable ({e}), starting fresh"));
-        State::new()
+        log(&format!("{} unreadable ({e}), starting fresh", path.display()));
+        T::default()
     })
 }
 
-/// Write to a temp file then rename, so a crash mid-write never leaves a truncated state.json.
-pub fn save(path: &Path, state: &State) -> Result<()> {
+/// Write to a temp file then rename, so a crash mid-write never leaves a truncated file.
+pub fn save<T: Serialize>(path: &Path, state: &T) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(state)?)?;
     std::fs::rename(&tmp, path)?;

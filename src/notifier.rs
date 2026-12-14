@@ -3,6 +3,7 @@ use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
 use rust_decimal::Decimal;
 use serde::Serialize;
+use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use tauri_winrt_notification::Toast;
@@ -21,26 +22,33 @@ pub struct Alert {
     pub time: DateTime<Utc>,
 }
 
-/// Sends the alert to every configured channel; a failing channel is logged and skipped.
-pub async fn push(http: &reqwest::Client, channels: &[Channel], alert: &Alert) {
+pub fn rule_tag(c: Condition) -> &'static str {
+    match c {
+        Condition::Above => "chart_with_upwards_trend",
+        Condition::Below => "chart_with_downwards_trend",
+    }
+}
+
+/// Webhook body of a single-rule alert: the alert plus `"type": "rule"`.
+pub fn rule_payload(alert: &Alert) -> Value {
+    let mut v = serde_json::to_value(alert).unwrap_or_default();
+    v["type"] = "rule".into();
+    v
+}
+
+/// Sends one notification to every configured channel (ntfy gets `text`, webhooks get `payload`);
+/// a failing channel is logged and skipped.
+pub async fn push(http: &reqwest::Client, channels: &[Channel], title: &str, text: &str, tag: &str, payload: &Value) {
     for ch in channels {
         let (name, req) = match ch {
             Channel::Ntfy { url, token } => {
-                let tag = match alert.condition {
-                    Condition::Above => "chart_with_upwards_trend",
-                    Condition::Below => "chart_with_downwards_trend",
-                };
-                let mut req = http
-                    .post(url)
-                    .header("Title", "TickWatch alert")
-                    .header("Tags", tag)
-                    .body(alert.message.clone());
+                let mut req = http.post(url).header("Title", title).header("Tags", tag).body(text.to_string());
                 if let Some(t) = token {
                     req = req.bearer_auth(t);
                 }
                 ("ntfy", req)
             }
-            Channel::Webhook { url } => ("webhook", http.post(url).json(alert)),
+            Channel::Webhook { url } => ("webhook", http.post(url).json(payload)),
         };
         let result = async { req.send().await?.error_for_status() }.await;
         if let Err(e) = result {
@@ -105,9 +113,10 @@ mod tests {
             message: "MU RSI(14) crossed below 30 (Current: 28.4)".into(),
             time: Utc::now(),
         };
-        push(&reqwest::Client::new(), &[Channel::Webhook { url }], &alert).await;
+        let ch = [Channel::Webhook { url }];
+        push(&reqwest::Client::new(), &ch, "t", &alert.message, "tag", &rule_payload(&alert)).await;
         let req = server.join().unwrap();
-        assert!(req.starts_with("POST /hook"));
+        assert!(req.starts_with("POST /hook") && req.contains(r#""type":"rule""#));
         assert!(req.contains(r#""symbol":"MU""#) && req.contains(r#""kind":"rsi""#));
         assert!(req.contains(r#""condition":"below""#) && req.contains(r#""value":"28.4""#));
     }

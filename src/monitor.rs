@@ -1,11 +1,14 @@
-﻿use crate::config::{Condition, Config, Kind, MarketHours, Rule};
+use crate::config::{Condition, Config, Kind, List, Match, MarketHours, Rule};
+use crate::history::{self, Cache};
 use crate::indicators::{macd, rsi};
-use crate::notifier::{Alert, log, notify, push};
+use crate::notifier::{Alert, log, notify, push, rule_payload, rule_tag};
 use crate::state::{self, RuleState, State};
 use anyhow::Result;
-use chrono::{DateTime, Datelike, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use chrono_tz::Tz;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use yfinance_rs::{HistoryBuilder, Interval, Range, YfClient};
 
@@ -15,17 +18,51 @@ struct Indicators {
 }
 
 type Prices = HashMap<String, (Decimal, String)>;
-type IndicatorMap<'a> = HashMap<&'a str, Option<Indicators>>;
+type IndicatorMap = HashMap<String, Option<Indicators>>;
 
-/// One poll: fetch quotes (+ daily history for indicator rules), evaluate rules, toast what fired.
-pub async fn run_once(client: &YfClient, http: &reqwest::Client, cfg: &Config, state: &mut State) -> Result<()> {
+/// One rule measured on one symbol: what `evaluate` needs, plus the texts used in alerts and digests.
+struct Measured {
+    metric: Decimal,
+    threshold: Decimal,
+    msg: String,
+    /// Rule description shared by every symbol, e.g. "RSI(14) below 30".
+    label: String,
+    /// Short name and value of this symbol's reading, e.g. "RSI", "28.1".
+    name: &'static str,
+    value: String,
+}
+
+/// A rule of a list that fired for a symbol; `ri` indexes the list's enabled rules.
+struct Hit {
+    ri: usize,
+    symbol: String,
+    m: Measured,
+}
+
+struct Digest {
+    title: String,
+    text: String,
+    /// Webhook body.
+    payload: Value,
+}
+
+/// One poll: fetch quotes (+ daily history for indicator rules), evaluate rules and lists, notify.
+pub async fn run_once(
+    client: &YfClient,
+    http: &reqwest::Client,
+    cfg: &Config,
+    state: &mut State,
+    hist: &mut Cache,
+) -> Result<()> {
     let now = Utc::now();
     if !market_open(&cfg.market_hours, now) {
         log("outside market hours, skipping");
         return Ok(());
     }
     let rules: Vec<&Rule> = cfg.rules.iter().filter(|r| r.enabled).collect();
+    let lists: Vec<&List> = cfg.lists.iter().filter(|l| l.enabled).collect();
     let mut symbols: Vec<String> = rules.iter().map(|r| r.symbol.clone()).collect();
+    symbols.extend(lists.iter().flat_map(|l| l.symbols.clone()));
     symbols.sort();
     symbols.dedup();
 
@@ -38,19 +75,29 @@ pub async fn run_once(client: &YfClient, http: &reqwest::Client, cfg: &Config, s
         })
         .collect();
 
+    let mut need: Vec<String> = rules.iter().filter(|r| r.kind != Kind::Price).map(|r| r.symbol.clone()).collect();
+    for l in lists.iter().filter(|l| l.rules.iter().any(|r| r.enabled && r.kind != Kind::Price)) {
+        need.extend(l.symbols.clone());
+    }
+    need.sort();
+    need.dedup();
+    let tz = cfg.market_hours.timezone;
+    let today = now.with_timezone(&tz).date_naive();
     let mut ind: IndicatorMap = HashMap::new();
-    for r in rules.iter().filter(|r| r.kind != Kind::Price) {
-        if ind.contains_key(r.symbol.as_str()) {
-            continue;
-        }
-        let entry = match daily_closes(client, &r.symbol).await {
-            Ok(c) => Some(Indicators { rsi: rsi(&c, 14), macd: macd(&c) }),
-            Err(e) => {
-                log(&format!("{}: history fetch failed: {e:#}", r.symbol));
-                None
+    for sym in need {
+        if !history::is_fresh(hist, &sym, today) {
+            match daily_candles(client, &sym, tz).await {
+                Ok(c) => history::store(hist, &sym, today, c),
+                Err(e) => {
+                    log(&format!("{sym}: history fetch failed: {e:#}"));
+                    ind.insert(sym, None);
+                    continue;
+                }
             }
-        };
-        ind.insert(&r.symbol, entry);
+        }
+        let live = prices.get(&sym).and_then(|(p, _)| p.to_f64());
+        let closes = history::with_live(&hist[&sym].closes, live);
+        ind.insert(sym, Some(Indicators { rsi: rsi(&closes, 14), macd: macd(&closes) }));
     }
 
     for sym in &symbols {
@@ -70,70 +117,209 @@ pub async fn run_once(client: &YfClient, http: &reqwest::Client, cfg: &Config, s
 
     let cooldown = Duration::minutes(cfg.cooldown_minutes);
     for r in rules {
-        let Some((metric, threshold, msg)) = measure(r, &prices, &ind) else {
+        let Some(m) = measure(r, &prices, &ind) else {
             log(&format!("{}: no data for {:?} rule, skipped", r.symbol, r.kind));
             continue;
         };
         let st = state.entry(state::key(r)).or_default();
-        if evaluate(is_past(r.condition, metric, threshold), metric, st, now, cooldown) {
-            log(&format!("ALERT {msg}"));
-            if let Err(e) = notify("TickWatch alert", &msg) {
+        if evaluate(is_past(r.condition, m.metric, m.threshold), m.metric, st, now, cooldown) {
+            log(&format!("ALERT {}", m.msg));
+            if let Err(e) = notify("TickWatch alert", &m.msg) {
                 log(&format!("toast failed: {e:#}"));
             }
             let alert = Alert {
                 symbol: r.symbol.clone(),
                 kind: r.kind,
                 condition: r.condition,
-                value: metric,
-                threshold,
-                message: msg,
+                value: m.metric,
+                threshold: m.threshold,
+                message: m.msg,
                 time: now,
             };
-            push(http, &cfg.notify, &alert).await;
+            push(http, &cfg.notify, "TickWatch alert", &alert.message, rule_tag(r.condition), &rule_payload(&alert)).await;
         }
+    }
+
+    for l in lists {
+        let active: Vec<&Rule> = l.rules.iter().filter(|r| r.enabled).collect();
+        let hits = list_hits(l, &active, &prices, &ind, state, now, cooldown);
+        if hits.is_empty() {
+            continue;
+        }
+        let d = digest(l, &active, hits, now);
+        log(&format!("ALERT {}: {}", d.title, d.text.replace('\n', " | ")));
+        if let Err(e) = notify(&d.title, &toast_body(&d.text)) {
+            log(&format!("toast failed: {e:#}"));
+        }
+        push(http, &cfg.notify, &d.title, &d.text, "bar_chart", &d.payload).await;
     }
     Ok(())
 }
 
-async fn daily_closes(client: &YfClient, symbol: &str) -> Result<Vec<f64>> {
-    let mut candles = HistoryBuilder::new(client, symbol)
-        .range(Range::M6)
-        .interval(Interval::D1)
-        .fetch()
-        .await?;
-    candles.sort_by_key(|c| c.ts);
-    Ok(candles.iter().filter_map(|c| c.ohlc.close.as_decimal().to_f64()).collect())
+/// Completed and in-progress daily candles as (date in the market's timezone, close).
+async fn daily_candles(client: &YfClient, symbol: &str, tz: Tz) -> Result<Vec<(NaiveDate, f64)>> {
+    let candles = HistoryBuilder::new(client, symbol).range(Range::M6).interval(Interval::D1).fetch().await?;
+    Ok(candles
+        .iter()
+        .filter_map(|c| Some((c.ts.with_timezone(&tz).date_naive(), c.ohlc.close.as_decimal().to_f64()?)))
+        .collect())
 }
 
-/// Maps a rule to (metric, threshold, alert text) so every rule kind shares `evaluate`.
-fn measure(r: &Rule, prices: &Prices, ind: &IndicatorMap) -> Option<(Decimal, Decimal, String)> {
+/// Evaluates every enabled rule of a list on every symbol and returns what fired.
+/// `each`: one state per (symbol, rule). `all`: one state per symbol, true only when every rule is past.
+fn list_hits(
+    l: &List,
+    rules: &[&Rule],
+    prices: &Prices,
+    ind: &IndicatorMap,
+    state: &mut State,
+    now: DateTime<Utc>,
+    cooldown: Duration,
+) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    if rules.is_empty() {
+        return hits;
+    }
+    let signature = rules.iter().map(|r| state::sig(r)).collect::<Vec<_>>().join(",");
+    'sym: for sym in &l.symbols {
+        let mut measured = Vec::new();
+        for (ri, r) in rules.iter().enumerate() {
+            let rule = Rule { symbol: sym.clone(), ..(*r).clone() };
+            let Some(m) = measure(&rule, prices, ind) else {
+                log(&format!("{sym}: no data for {:?} rule in list {}, skipped", r.kind, l.name));
+                if l.match_mode == Match::All {
+                    continue 'sym;
+                }
+                continue;
+            };
+            let past = is_past(r.condition, m.metric, m.threshold);
+            if l.match_mode == Match::Each {
+                let st = state.entry(format!("list:{}|{}", l.name, state::key(&rule))).or_default();
+                if evaluate(past, m.metric, st, now, cooldown) {
+                    hits.push(Hit { ri, symbol: sym.clone(), m });
+                }
+            } else {
+                measured.push((ri, past, m));
+            }
+        }
+        if l.match_mode == Match::All {
+            let all_past = measured.iter().all(|(_, past, _)| *past);
+            let st = state.entry(format!("list:{}|{}|all|{}", l.name, sym, signature)).or_default();
+            if evaluate(all_past, Decimal::ZERO, st, now, cooldown) {
+                hits.extend(measured.into_iter().map(|(ri, _, m)| Hit { ri, symbol: sym.clone(), m }));
+            }
+        }
+    }
+    hits
+}
+
+/// One notification per list: text (toast / ntfy) and webhook JSON.
+fn digest(l: &List, rules: &[&Rule], hits: Vec<Hit>, now: DateTime<Utc>) -> Digest {
+    let text = match l.match_mode {
+        Match::Each => (0..rules.len())
+            .filter_map(|ri| {
+                let hs: Vec<&Hit> = hits.iter().filter(|h| h.ri == ri).collect();
+                let items: Vec<String> = hs.iter().map(|h| format!("{} {}", h.symbol, h.m.value)).collect();
+                Some(format!("{}: {}", hs.first()?.m.label, items.join(", ")))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Match::All => {
+            let items: Vec<String> = l
+                .symbols
+                .iter()
+                .filter_map(|s| {
+                    let vals: Vec<String> =
+                        hits.iter().filter(|h| &h.symbol == s).map(|h| format!("{} {}", h.m.name, h.m.value)).collect();
+                    (!vals.is_empty()).then(|| format!("{s} ({})", vals.join(", ")))
+                })
+                .collect();
+            format!("All {} rules met: {}", rules.len(), items.join(", "))
+        }
+    };
+    let alerts: Vec<Alert> = hits
+        .into_iter()
+        .map(|h| Alert {
+            symbol: h.symbol,
+            kind: rules[h.ri].kind,
+            condition: rules[h.ri].condition,
+            value: h.m.metric,
+            threshold: h.m.threshold,
+            message: h.m.msg,
+            time: now,
+        })
+        .collect();
+    let payload =
+        json!({ "type": "list", "list": l.name, "match": l.match_mode, "message": text, "time": now, "alerts": alerts });
+    Digest { title: format!("TickWatch: {}", l.name), text, payload }
+}
+
+/// Windows toasts show about 4 lines; the full text still goes to ntfy and the webhook.
+fn toast_body(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= 4 {
+        return text.to_string();
+    }
+    format!("{}\n+{} more", lines[..3].join("\n"), lines.len() - 3)
+}
+
+/// Maps a rule to its measurement so every rule kind shares `evaluate`.
+fn measure(r: &Rule, prices: &Prices, ind: &IndicatorMap) -> Option<Measured> {
     let sym = &r.symbol;
     let dir = match r.condition {
         Condition::Above => "above",
         Condition::Below => "below",
     };
     let indicators = || ind.get(sym.as_str())?.as_ref();
-    match r.kind {
+    let (metric, threshold, msg, label, name, value) = match r.kind {
         Kind::Price => {
             let (p, cur) = prices.get(sym)?;
             let t = r.target_price?;
-            Some((*p, t, format!("{sym} crossed {dir} {} (Current: {})", money(t, cur), money(*p, cur))))
+            (
+                *p,
+                t,
+                format!("{sym} crossed {dir} {} (Current: {})", money(t, cur), money(*p, cur)),
+                format!("Price {dir} {}", money(t, cur)),
+                "price",
+                money(*p, cur),
+            )
         }
         Kind::Rsi => {
             let v = indicators()?.rsi?;
             let t = r.target_price?;
-            Some((dec(v), t, format!("{sym} RSI(14) crossed {dir} {t} (Current: {v:.1})")))
+            (
+                dec(v),
+                t,
+                format!("{sym} RSI(14) crossed {dir} {t} (Current: {v:.1})"),
+                format!("RSI(14) {dir} {t}"),
+                "RSI",
+                format!("{v:.1}"),
+            )
         }
         Kind::MacdSignal => {
             let (m, s) = indicators()?.macd?;
-            let msg = format!("{sym} MACD crossed {dir} signal (MACD {m:.2}, signal {s:.2})");
-            Some((dec(m - s), Decimal::ZERO, msg))
+            (
+                dec(m - s),
+                Decimal::ZERO,
+                format!("{sym} MACD crossed {dir} signal (MACD {m:.2}, signal {s:.2})"),
+                format!("MACD crossed {dir} signal"),
+                "MACD",
+                format!("{m:.2} vs signal {s:.2}"),
+            )
         }
         Kind::MacdZero => {
             let (m, _) = indicators()?.macd?;
-            Some((dec(m), Decimal::ZERO, format!("{sym} MACD crossed {dir} zero (MACD {m:.2})")))
+            (
+                dec(m),
+                Decimal::ZERO,
+                format!("{sym} MACD crossed {dir} zero (MACD {m:.2})"),
+                format!("MACD crossed {dir} zero"),
+                "MACD",
+                format!("{m:.2}"),
+            )
         }
-    }
+    };
+    Some(Measured { metric, threshold, msg, label, name, value })
 }
 
 fn dec(v: f64) -> Decimal {
@@ -234,5 +420,87 @@ mod tests {
         assert!(!market_open(&mh, utc(14, 14, 0)), "Mon 09:00 ET");
         assert!(!market_open(&mh, utc(14, 21, 0)), "Mon 16:00 ET");
         assert!(!market_open(&mh, utc(19, 15, 0)), "Saturday");
+    }
+
+    fn rule(kind: Kind, condition: Condition, target: Option<i64>) -> Rule {
+        Rule { symbol: String::new(), kind, condition, target_price: target.map(d), enabled: true }
+    }
+
+    fn list(mode: Match, symbols: &[&str], rules: Vec<Rule>) -> List {
+        List {
+            name: "Semis".into(),
+            symbols: symbols.iter().map(|s| s.to_string()).collect(),
+            match_mode: mode,
+            rules,
+            enabled: true,
+        }
+    }
+
+    /// RSI per symbol (MACD fixed at 0.42 vs signal 0.31, i.e. above), no prices.
+    fn ind(rsis: &[(&str, f64)]) -> IndicatorMap {
+        rsis.iter()
+            .map(|(s, v)| (s.to_string(), Some(Indicators { rsi: Some(*v), macd: Some((0.42, 0.31)) })))
+            .collect()
+    }
+
+    fn run(l: &List, ind: &IndicatorMap, state: &mut State, min: i64) -> Vec<Hit> {
+        let rules: Vec<&Rule> = l.rules.iter().collect();
+        list_hits(l, &rules, &Prices::new(), ind, state, t(min), Duration::minutes(0))
+    }
+
+    #[test]
+    fn each_digest_groups_by_rule_and_alerts_once() {
+        let l = list(
+            Match::Each,
+            &["MU", "AMD"],
+            vec![rule(Kind::Rsi, Condition::Below, Some(30)), rule(Kind::MacdSignal, Condition::Above, None)],
+        );
+        let mut state = State::new();
+        let i = ind(&[("MU", 28.1), ("AMD", 45.0)]);
+        let hits = run(&l, &i, &mut state, 0);
+        assert_eq!(hits.len(), 3, "MU RSI + MU MACD + AMD MACD");
+        assert!(state.contains_key("list:Semis|MU|Rsi|Below|30"));
+        assert!(state.contains_key("list:Semis|AMD|MacdSignal|Above|"));
+        let rules: Vec<&Rule> = l.rules.iter().collect();
+        let dg = digest(&l, &rules, hits, t(0));
+        assert_eq!(
+            dg.text,
+            "RSI(14) below 30: MU 28.1\nMACD crossed above signal: MU 0.42 vs signal 0.31, AMD 0.42 vs signal 0.31"
+        );
+        assert_eq!(dg.title, "TickWatch: Semis");
+        assert_eq!((dg.payload["type"].as_str(), dg.payload["match"].as_str()), (Some("list"), Some("each")));
+        assert_eq!(dg.payload["alerts"].as_array().unwrap().len(), 3);
+        assert!(run(&l, &i, &mut state, 5).is_empty(), "already alerted symbols are not repeated");
+        let i2 = ind(&[("MU", 28.1), ("AMD", 25.0)]);
+        let again = run(&l, &i2, &mut state, 10);
+        assert_eq!(again.len(), 1, "AMD RSI newly crossed");
+        assert_eq!(again[0].symbol, "AMD");
+    }
+
+    #[test]
+    fn all_fires_only_when_every_rule_is_past_and_rearms() {
+        let l = list(
+            Match::All,
+            &["MU", "AMD"],
+            vec![rule(Kind::Rsi, Condition::Below, Some(30)), rule(Kind::MacdSignal, Condition::Above, None)],
+        );
+        let mut state = State::new();
+        let hits = run(&l, &ind(&[("MU", 28.1), ("AMD", 45.0)]), &mut state, 0);
+        assert_eq!(hits.len(), 2, "only MU meets both rules");
+        let rules: Vec<&Rule> = l.rules.iter().collect();
+        let dg = digest(&l, &rules, hits, t(0));
+        assert_eq!(dg.text, "All 2 rules met: MU (RSI 28.1, MACD 0.42 vs signal 0.31)");
+        assert!(run(&l, &ind(&[("MU", 27.0)]), &mut state, 5).is_empty(), "still met, no repeat");
+        assert!(run(&l, &ind(&[("MU", 40.0)]), &mut state, 10).is_empty(), "a rule went false: re-arms");
+        assert_eq!(run(&l, &ind(&[("MU", 20.0)]), &mut state, 15).len(), 2, "fires again");
+        let mut edited = list(Match::All, &["MU"], vec![rule(Kind::Rsi, Condition::Below, Some(35))]);
+        edited.name = "Semis".into();
+        assert_eq!(run(&edited, &ind(&[("MU", 20.0)]), &mut state, 20).len(), 1, "edited rules reset the state");
+    }
+
+    #[test]
+    fn toast_body_is_cut_with_more() {
+        assert_eq!(toast_body("a\nb\nc\nd"), "a\nb\nc\nd");
+        assert_eq!(toast_body("a\nb\nc\nd\ne\nf"), "a\nb\nc\n+3 more");
     }
 }
