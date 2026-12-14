@@ -78,9 +78,11 @@ url = "https://ntfy.sh/your-long-random-topic"
 token = "tk_..."                     # only for protected topics
 
 [[notify]]
-type = "webhook"                     # JSON POST; "type" is "rule" or "list"
+type = "webhook"                     # JSON POST; "type" is "rule", "list" or "error"
 url = "https://example.com/hook"
 ```
+
+A failing run (broken config, Yahoo unreachable) also sends an error notification to the toast and to every channel. Only one TickWatch runs at a time (`tickwatch.lock` next to the exe).
 
 ## Top-level settings
 

@@ -86,7 +86,7 @@ pub async fn run_once(
     // A quote dated before today is a holiday's repeated close: not a new daily candle for the indicators.
     let traded_today: HashSet<String> = quotes
         .iter()
-        .filter(|q| q.as_of.is_none_or(|t| t.with_timezone(&tz).date_naive() == today))
+        .filter(|q| quote_is_today(q.as_of, tz, today))
         .map(|q| q.instrument.symbol.as_str().to_uppercase())
         .collect();
     let mut ind: IndicatorMap = HashMap::new();
@@ -165,6 +165,11 @@ pub async fn run_once(
     let keys = config_keys(cfg);
     state.retain(|k, _| keys.contains(k));
     Ok(())
+}
+
+/// False for a quote dated before today (a holiday repeating the last close); no date counts as today.
+fn quote_is_today(as_of: Option<DateTime<Utc>>, tz: Tz, today: NaiveDate) -> bool {
+    as_of.is_none_or(|t| t.with_timezone(&tz).date_naive() == today)
 }
 
 /// Completed and in-progress daily candles as (date in the market's timezone, close).
@@ -288,7 +293,7 @@ fn digest(l: &List, rules: &[&Rule], hits: Vec<Hit>, now: DateTime<Utc>) -> Dige
 }
 
 /// Windows toasts show about 4 lines; the full text still goes to ntfy and the webhook.
-fn toast_body(text: &str) -> String {
+pub fn toast_body(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() <= 4 {
         return text.to_string();
@@ -576,6 +581,17 @@ mod tests {
         let m = measure(&z, &prices, &ind(&[("MU", 50.0)])).unwrap();
         assert_eq!(m.msg, "MU MACD crossed above zero (MACD 0.42)");
         assert!(is_past(z.condition, m.metric, m.threshold));
+    }
+
+    #[test]
+    fn holiday_quote_is_not_today() {
+        let ny = chrono_tz::America::New_York;
+        let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        let quote = |day, h| Some(Utc.with_ymd_and_hms(2026, 12, day, h, 0, 0).unwrap());
+        assert!(quote_is_today(quote(14, 15), ny, today), "traded this morning");
+        assert!(!quote_is_today(quote(11, 21), ny, today), "Friday's close on a Monday holiday");
+        assert!(quote_is_today(None, ny, today), "no date counts as today");
+        assert!(quote_is_today(quote(15, 3), ny, today), "the 15th in UTC is still the 14th (22:00) in New York");
     }
 
     #[test]

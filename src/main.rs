@@ -74,7 +74,7 @@ async fn main() -> ExitCode {
 /// Toast plus every push channel, so a failing run (bad config, Yahoo down) is not silent.
 async fn report_error(http: &reqwest::Client, channels: &[config::Channel], e: &anyhow::Error) {
     let msg = format!("{e:#}");
-    if let Err(err) = notifier::notify("TickWatch error", &msg) {
+    if let Err(err) = notifier::notify("TickWatch error", &monitor::toast_body(&msg)) {
         log(&format!("toast failed: {err:#}"));
     }
     let payload = serde_json::json!({ "type": "error", "message": msg, "time": chrono::Utc::now() });
@@ -150,11 +150,12 @@ async fn poll(http: &reqwest::Client, cfg: &config::Config, once: bool, watch: b
                         match result {
                             Ok(()) => last_err.clear(),
                             Err(e) => {
-                                log(&format!("error: {e:#}"));
+                                let msg = format!("{e:#}");
+                                log(&format!("error: {msg}"));
                                 // Notify once per distinct error, not every poll of an outage.
-                                if last_err != format!("{e:#}") {
+                                if last_err != msg {
                                     report_error(http, &cfg.notify, &e).await;
-                                    last_err = format!("{e:#}");
+                                    last_err = msg;
                                 }
                             }
                         }
