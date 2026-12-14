@@ -186,14 +186,14 @@ mod tests {
         assert!(matches!(&cfg.notify[1], Channel::Webhook { .. }));
     }
 
-    const LIST: &str = "\n[[lists]]\nname = \"Semis\"\nsymbols = [\"mu\", \"AMD\", \"MU\"]\nmatch = \"all\"\n";
+    const LIST: &str = "\n[[lists]]\nname = \"Extra\"\nsymbols = [\"mu\", \"AMD\", \"MU\"]\nmatch = \"all\"\n";
     const LIST_RULE: &str = "\n[[lists.rules]]\nkind = \"rsi\"\ncondition = \"below\"\ntarget = 30\n";
 
     #[test]
     fn list_parses_with_target_alias() {
         let base = include_str!("../config-example.toml");
         let cfg = parse(&format!("{base}{LIST}{LIST_RULE}")).unwrap();
-        let l = &cfg.lists[0];
+        let l = cfg.lists.last().unwrap();
         assert_eq!((l.match_mode, l.enabled), (Match::All, true));
         assert_eq!(l.symbols, ["MU", "AMD"], "uppercased and deduplicated");
         assert_eq!(l.rules[0].target_price, Some(Decimal::from(30)));
