@@ -23,7 +23,7 @@ weekdays_only = true         # US holidays are not skipped
 
 # kind: "price" (default) | "rsi" | "macd_signal" | "macd_zero"
 # condition: "above" | "below"
-# target_price: price level for "price", RSI level for "rsi"; not used by MACD rules (they compare to 0)
+# target_price (or `target`): price level for "price", RSI level for "rsi"; not used by MACD rules (they compare to 0)
 # Indicators use daily candles: RSI(14), MACD(12, 26, 9).
 # An alert fires once when the condition becomes true, and again only after it has gone false.
 
@@ -32,29 +32,31 @@ weekdays_only = true         # US holidays are not skipped
 # match = "all":  alert only when a symbol meets EVERY rule at the same moment (screener).
 # Rules inside a list take the same fields as [[rules]] minus `symbol`; `target` also works for `target_price`.
 #
-# [[lists]]
-# name = "Semis"
-# symbols = ["MU", "AMD", "NVDA", "AVGO"]
-# match = "each"
-#   [[lists.rules]]
-#   kind = "rsi"
-#   condition = "below"
-#   target = 30
-#   [[lists.rules]]
-#   kind = "macd_signal"
-#   condition = "above"
-#
-# [[lists]]
-# name = "Oversold uptrend"
-# symbols = ["HCA", "VST", "META"]
-# match = "all"
-#   [[lists.rules]]
-#   kind = "rsi"
-#   condition = "below"
-#   target = 35
-#   [[lists.rules]]
-#   kind = "macd_signal"
-#   condition = "above"
+[[lists]]
+name = "Semis"
+symbols = ["MU", "AMD", "NVDA", "AVGO"]
+match = "each"
+[[lists.rules]]
+kind = "rsi"
+condition = "below"
+target = 30
+[[lists.rules]]
+kind = "macd_signal"
+condition = "above"
+
+[[lists]]
+name = "Oversold uptrend"
+symbols = ["HCA", "VST", "META"]
+match = "all"
+[[lists.rules]]
+kind = "rsi"
+condition = "below"
+target = 35
+[[lists.rules]]
+kind = "macd_signal"
+condition = "above"
+
+# Individual rules (one alert per rule):
 
 [[rules]]
 symbol = "MU"
