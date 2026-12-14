@@ -68,6 +68,37 @@ When rules fire:
 - Editing a rule resets its state.
 - Every run logs each symbol's price, RSI and MACD values to `alerts.log`, so you can compare them with your charting tool.
 
+## Lists
+
+A `[[lists]]` entry applies one set of rules to many symbols (about 30 at most) and sends **one digest notification per list per run**, not one per stock. `[[rules]]` and `[[lists]]` can be mixed; a config needs at least one of them.
+
+```toml
+[[lists]]
+name = "Semis"
+symbols = ["MU", "AMD", "NVDA", "AVGO"]
+match = "each"            # "each" (default) | "all"
+  [[lists.rules]]
+  kind = "rsi"
+  condition = "below"
+  target = 30             # same as target_price
+```
+
+- **`match = "each"`**: every rule alerts on its own, for every symbol. Each (symbol, rule) pair fires once and re-arms like a normal rule.
+- **`match = "all"`**: a symbol alerts only when it meets **every** rule at the same moment. It re-arms as soon as any rule stops being met.
+- Editing a list's rules resets their state. List state is separate from `[[rules]]` state.
+- Toast, ntfy and webhook all get the same digest. The toast is cut to about 4 lines (`+N more`).
+
+Digest text:
+
+```
+RSI(14) below 30: MU 28.1, AMD 29.4                         (each: one line per rule)
+MACD crossed above signal: NVDA 0.42 vs signal 0.31
+
+All 2 rules met: MU (RSI 28.1, MACD 0.42 vs signal 0.31)    (all)
+```
+
+Daily candles are cached in `history.json` next to the exe, so history is requested once per symbol per day and every other run is a single quote request. Delete the file to force a refresh.
+
 ## Phone notifications (ntfy)
 
 [ntfy](https://ntfy.sh) pushes alerts to your phone for free, with no account. It works on Android (including Samsung) and on iOS.
@@ -106,6 +137,7 @@ Body (`Content-Type: application/json`):
 
 ```json
 {
+  "type": "rule",
   "symbol": "MU",
   "kind": "rsi",
   "condition": "below",
@@ -116,6 +148,9 @@ Body (`Content-Type: application/json`):
 }
 ```
 
+- `type` is `"rule"` for a single-rule alert (the body above) and `"list"` for a list digest, whose body is
+  `{"type": "list", "list": "Semis", "match": "each", "message": "...", "time": "...", "alerts": [...]}`.
+  Each item in `alerts` has the single-rule fields above.
 - `kind` is `price`, `rsi`, `macd_signal` or `macd_zero`.
 - `value` and `threshold` are strings, so decimals stay exact.
 - For MACD rules, `value` is MACD − signal (for `macd_signal`) or the MACD line (for `macd_zero`), and `threshold` is `0`.
