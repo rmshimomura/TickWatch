@@ -42,6 +42,11 @@ pub fn alert_name(a: AlertKind) -> &'static str {
     }
 }
 
+/// Title of a toast / push: `TickWatch BUY`.
+pub fn rule_title(a: AlertKind) -> String {
+    format!("TickWatch {}", alert_name(a))
+}
+
 /// Webhook body of a single-rule alert: the alert plus `"type": "rule"`.
 pub fn rule_payload(alert: &Alert) -> Value {
     let mut v = serde_json::to_value(alert).unwrap_or_default();
@@ -114,6 +119,14 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn titles_and_tags_follow_the_alert_kind() {
+        assert_eq!(rule_title(AlertKind::Sell), "TickWatch SELL");
+        assert_eq!(alert_tag(AlertKind::Buy), "green_circle");
+        assert_eq!(alert_tag(AlertKind::Sell), "red_circle");
+        assert_eq!(alert_tag(AlertKind::Warn), "warning");
+    }
 
     #[tokio::test]
     async fn ntfy_accepts_non_ascii_title() {

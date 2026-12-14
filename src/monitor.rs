@@ -1,7 +1,7 @@
 use crate::config::{Condition, Config, Kind, List, Match, MarketHours, Rule};
 use crate::history::{self, Cache};
 use crate::indicators::{macd, rsi};
-use crate::notifier::{Alert, alert_name, alert_tag, log, notify, push, rule_payload};
+use crate::notifier::{Alert, alert_name, alert_tag, log, notify, push, rule_payload, rule_title};
 use crate::state::{self, RuleState, State};
 use anyhow::Result;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
@@ -134,7 +134,7 @@ pub async fn run_once(
         };
         let st = state.entry(state::key(r)).or_default();
         if evaluate(is_past(r.condition, m.metric, m.threshold), st, now, cooldown) {
-            let title = format!("TickWatch {}", alert_name(r.alert));
+            let title = rule_title(r.alert);
             log(&format!("ALERT {} {}", alert_name(r.alert), m.msg));
             if let Err(e) = notify(&title, &m.msg) {
                 log(&format!("toast failed: {e:#}"));
