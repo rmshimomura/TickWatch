@@ -32,7 +32,7 @@ pub fn closes(cache: &mut Cache, sym: &str, today: NaiveDate, live: Option<f64>,
 }
 
 /// Cached closes plus the live price as today's close.
-// shortcut: on a non-trading day the live price repeats the last close, upgrade if market_hours is turned off
+// shortcut: a quote without a date counts as today's (holidays are caught by the date in monitor::run_once), upgrade if Yahoo stops sending it
 pub fn with_live(closes: &[f64], live: Option<f64>) -> Vec<f64> {
     closes.iter().copied().chain(live).collect()
 }
