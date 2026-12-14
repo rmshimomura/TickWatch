@@ -10,6 +10,12 @@ RSI and MACD use daily candles. Rules can be set one by one, or applied to a who
 
 > **Disclaimer:** TickWatch uses Yahoo Finance's unofficial API. It can change, break or rate-limit without notice, and quotes may be delayed. This is not financial advice; don't rely on it for trading decisions.
 
+## TL;DR
+
+1. **First time:** run `.\update.ps1` (builds the exe and copies it to `C:\Tools\TickWatch`, creating the folder if needed). Copy `config-example.toml` to `C:\Tools\TickWatch\config.toml`, edit it there, run `tickwatch.exe --test-notify`, and create the [Task Scheduler](#windows-task-scheduler-recommended---once) task once.
+2. **Change a list or rules:** edit `C:\Tools\TickWatch\config.toml`. The next run picks it up.
+3. **New version of the program:** change the code here, then run `.\update.ps1` again. Only the exe is replaced.
+
 ## Install
 
 1. Download `tickwatch-<version>-windows-x64.zip` from the [Releases](../../releases) page and unzip it to a folder, for example `C:\Tools\TickWatch\`.
