@@ -1,6 +1,6 @@
 use crate::config::{Condition, Config, Kind, MarketHours, Rule};
 use crate::indicators::{macd, rsi};
-use crate::notifier::{log, notify};
+use crate::notifier::{Alert, log, notify, push};
 use crate::state::{self, RuleState, State};
 use anyhow::Result;
 use chrono::{DateTime, Datelike, Duration, Utc};
@@ -18,7 +18,7 @@ type Prices = HashMap<String, (Decimal, String)>;
 type IndicatorMap<'a> = HashMap<&'a str, Option<Indicators>>;
 
 /// One poll: fetch quotes (+ daily history for indicator rules), evaluate rules, toast what fired.
-pub async fn run_once(client: &YfClient, cfg: &Config, state: &mut State) -> Result<()> {
+pub async fn run_once(client: &YfClient, http: &reqwest::Client, cfg: &Config, state: &mut State) -> Result<()> {
     let now = Utc::now();
     if !market_open(&cfg.market_hours, now) {
         log("outside market hours, skipping");
@@ -80,6 +80,16 @@ pub async fn run_once(client: &YfClient, cfg: &Config, state: &mut State) -> Res
             if let Err(e) = notify("TickWatch alert", &msg) {
                 log(&format!("toast failed: {e:#}"));
             }
+            let alert = Alert {
+                symbol: r.symbol.clone(),
+                kind: r.kind,
+                condition: r.condition,
+                value: metric,
+                threshold,
+                message: msg,
+                time: now,
+            };
+            push(http, &cfg.notify, &alert).await;
         }
     }
     Ok(())

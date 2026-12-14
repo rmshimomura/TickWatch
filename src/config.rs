@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use chrono::NaiveTime;
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -19,6 +19,18 @@ pub struct Config {
     pub cooldown_minutes: i64,
     pub market_hours: MarketHours,
     pub rules: Vec<Rule>,
+    /// Extra channels on top of the Windows toast.
+    #[serde(default)]
+    pub notify: Vec<Channel>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Channel {
+    /// Plain-text push to an ntfy topic (ntfy.sh or self-hosted).
+    Ntfy { url: String, token: Option<String> },
+    /// JSON POST of the alert to any URL.
+    Webhook { url: String },
 }
 
 #[derive(Deserialize, Debug)]
@@ -46,7 +58,7 @@ fn enabled_default() -> bool {
     true
 }
 
-#[derive(Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     #[default]
@@ -56,7 +68,7 @@ pub enum Kind {
     MacdZero,
 }
 
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Condition {
     Above,
@@ -105,5 +117,16 @@ mod tests {
         let base = include_str!("../config.toml");
         let bad = format!("{base}\n[[rules]]\nsymbol = \"X\"\ncondition = \"above\"\n");
         assert!(parse(&bad).is_err());
+    }
+
+    #[test]
+    fn notify_channels_parse() {
+        let base = include_str!("../config.toml");
+        let text = format!(
+            "{base}\n[[notify]]\ntype = \"ntfy\"\nurl = \"https://ntfy.sh/t\"\n\n[[notify]]\ntype = \"webhook\"\nurl = \"http://x\"\n"
+        );
+        let cfg = parse(&text).unwrap();
+        assert!(matches!(&cfg.notify[0], Channel::Ntfy { url, token: None } if url == "https://ntfy.sh/t"));
+        assert!(matches!(&cfg.notify[1], Channel::Webhook { .. }));
     }
 }

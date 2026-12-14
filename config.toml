@@ -11,6 +11,16 @@ open = "09:30:00"
 close = "16:00:00"
 weekdays_only = true         # US holidays are not skipped
 
+# Optional push channels, sent on top of the Windows toast (see README).
+# [[notify]]
+# type = "ntfy"
+# url = "https://ntfy.sh/replace-with-a-long-random-topic"
+# token = "tk_..."           # only for access-protected / self-hosted topics
+#
+# [[notify]]
+# type = "webhook"           # POSTs the alert as JSON
+# url = "https://example.com/your-webhook"
+
 # kind: "price" (default) | "rsi" | "macd_signal" | "macd_zero"
 # condition: "above" | "below"
 # target_price: price level for "price", RSI level for "rsi"; not used by MACD rules (they compare to 0)

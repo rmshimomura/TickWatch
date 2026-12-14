@@ -1,11 +1,54 @@
-use crate::config::exe_dir;
+use crate::config::{Channel, Condition, Kind, exe_dir};
 use anyhow::Result;
-use chrono::Local;
+use chrono::{DateTime, Local, Utc};
+use rust_decimal::Decimal;
+use serde::Serialize;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use tauri_winrt_notification::Toast;
 
 const MAX_LOG_BYTES: u64 = 1_000_000;
+
+/// What a fired rule sends to push channels; also the webhook JSON body.
+#[derive(Serialize, Debug)]
+pub struct Alert {
+    pub symbol: String,
+    pub kind: Kind,
+    pub condition: Condition,
+    pub value: Decimal,
+    pub threshold: Decimal,
+    pub message: String,
+    pub time: DateTime<Utc>,
+}
+
+/// Sends the alert to every configured channel; a failing channel is logged and skipped.
+pub async fn push(http: &reqwest::Client, channels: &[Channel], alert: &Alert) {
+    for ch in channels {
+        let (name, req) = match ch {
+            Channel::Ntfy { url, token } => {
+                let tag = match alert.condition {
+                    Condition::Above => "chart_with_upwards_trend",
+                    Condition::Below => "chart_with_downwards_trend",
+                };
+                let mut req = http
+                    .post(url)
+                    .header("Title", "TickWatch alert")
+                    .header("Tags", tag)
+                    .body(alert.message.clone());
+                if let Some(t) = token {
+                    req = req.bearer_auth(t);
+                }
+                ("ntfy", req)
+            }
+            Channel::Webhook { url } => ("webhook", http.post(url).json(alert)),
+        };
+        let result = async { req.send().await?.error_for_status() }.await;
+        if let Err(e) = result {
+            // without_url: topic names and webhook URLs are secrets, keep them out of the log.
+            log(&format!("{name} push failed: {}", e.without_url()));
+        }
+    }
+}
 
 /// Shows a toast under PowerShell's AppUserModelID, so no shortcut registration is needed.
 pub fn notify(title: &str, body: &str) -> Result<()> {
@@ -29,4 +72,43 @@ pub fn log(msg: &str) {
         .append(true)
         .open(&path)
         .and_then(|mut f| f.write_all(line.as_bytes()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    #[tokio::test]
+    async fn webhook_posts_alert_json() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/hook", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = vec![0; 8192];
+            let mut req = String::new();
+            // Read until the JSON body has arrived.
+            while !req.contains('}') {
+                let n = sock.read(&mut buf).unwrap();
+                req.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            sock.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+            req
+        });
+        let alert = Alert {
+            symbol: "MU".into(),
+            kind: Kind::Rsi,
+            condition: Condition::Below,
+            value: Decimal::new(284, 1),
+            threshold: Decimal::from(30),
+            message: "MU RSI(14) crossed below 30 (Current: 28.4)".into(),
+            time: Utc::now(),
+        };
+        push(&reqwest::Client::new(), &[Channel::Webhook { url }], &alert).await;
+        let req = server.join().unwrap();
+        assert!(req.starts_with("POST /hook"));
+        assert!(req.contains(r#""symbol":"MU""#) && req.contains(r#""kind":"rsi""#));
+        assert!(req.contains(r#""condition":"below""#) && req.contains(r#""value":"28.4""#));
+    }
 }

@@ -35,6 +35,29 @@ struct Cli {
     config: Option<PathBuf>,
 }
 
+/// Toast always; also every configured push channel when the config loads.
+async fn test_notify(http: &reqwest::Client, config: Option<PathBuf>) -> Result<()> {
+    let msg = "Test notification: TickWatch alerts are working.";
+    notifier::notify("TickWatch", msg)?;
+    match config::load(config) {
+        Ok(cfg) => {
+            let alert = notifier::Alert {
+                symbol: "TEST".into(),
+                kind: config::Kind::Price,
+                condition: config::Condition::Above,
+                value: Default::default(),
+                threshold: Default::default(),
+                message: msg.into(),
+                time: chrono::Utc::now(),
+            };
+            notifier::push(http, &cfg.notify, &alert).await;
+            log(&format!("test sent to toast + {} push channel(s)", cfg.notify.len()));
+        }
+        Err(e) => log(&format!("test toast sent; push channels skipped, config not loaded: {e:#}")),
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     match run(Cli::parse()).await {
@@ -47,8 +70,9 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?;
     if cli.test_notify {
-        return notifier::notify("TickWatch", "Test notification: toasts are working.");
+        return test_notify(&http, cli.config).await;
     }
     let cfg = config::load(cli.config)?;
     let mode = match (cli.once, cli.watch) {
@@ -63,7 +87,7 @@ async fn run(cli: Cli) -> Result<()> {
     match mode {
         Mode::Once => {
             log("run --once");
-            monitor::run_once(&client, &cfg, &mut state).await?;
+            monitor::run_once(&client, &http, &cfg, &mut state).await?;
             state::save(&state_path, &state)
         }
         Mode::Watch => {
@@ -74,7 +98,7 @@ async fn run(cli: Cli) -> Result<()> {
             loop {
                 tokio::select! {
                     _ = tick.tick() => {
-                        let result = match monitor::run_once(&client, &cfg, &mut state).await {
+                        let result = match monitor::run_once(&client, &http, &cfg, &mut state).await {
                             Ok(()) => state::save(&state_path, &state),
                             Err(e) => Err(e),
                         };

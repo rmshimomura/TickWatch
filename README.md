@@ -1,6 +1,6 @@
 # TickWatch
 
-Windows background tool that watches US tickers through Yahoo Finance (`yfinance-rs`) and shows a native toast when a rule fires. A rule can be any of:
+Windows background tool that watches US tickers through Yahoo Finance (`yfinance-rs`) and alerts you when a rule fires. Alerts go to a native toast, and optionally to your phone through [ntfy](#phone-notifications-ntfy) or to any [webhook](#webhooks). A rule can be any of:
 - a price threshold
 - RSI(14) above or below a level
 - the MACD line crossing its signal line
@@ -33,6 +33,8 @@ tickwatch.exe --watch                  # poll every poll_interval_seconds until 
 tickwatch.exe --once --config D:\x.toml
 ```
 
+`--test-notify` also sends a test message to every `[[notify]]` channel in your config (see below). Check `alerts.log` for `push failed` lines.
+
 If `--test-notify` shows nothing, check Windows Settings → System → Notifications: notifications must be on, Do Not Disturb off, and "Windows PowerShell" allowed. Toasts are sent under PowerShell's app ID, so that is the name they show.
 
 ## Rules
@@ -44,6 +46,66 @@ When rules fire:
 - It fires again only after the condition has gone false and then true again, and after `cooldown_minutes` has passed.
 - Editing a rule resets its state.
 - Every run logs each symbol's price, RSI and MACD values to `alerts.log`, so you can compare them with your charting tool.
+
+## Phone notifications (ntfy)
+
+[ntfy](https://ntfy.sh) pushes alerts to your phone for free, with no account. It works on Android (including Samsung) and on iOS.
+
+1. Install **ntfy** from the Google Play Store or F-Droid. On iPhone, use the App Store.
+2. Make up a **long, random topic name**. Anyone who knows the name can read your alerts, so treat it like a password. For example, generate one in PowerShell:
+   ```powershell
+   "tickwatch-" + [guid]::NewGuid().ToString("N")
+   ```
+3. In the app, tap **+ → Subscribe to topic**, paste the topic name and keep the server as `ntfy.sh`.
+4. Add the channel to `config.toml`:
+   ```toml
+   [[notify]]
+   type = "ntfy"
+   url = "https://ntfy.sh/tickwatch-3f9c2a7e8b5d4c1f9a0e6b2d7c4f8a1e"
+   ```
+5. Run `tickwatch.exe --test-notify`. You should get both a Windows toast and a phone notification.
+
+**Samsung / Android battery saving:** if notifications arrive late or not at all, open Settings → Apps → ntfy → Battery and choose **Unrestricted**.
+
+**Self-hosted or protected topics:** point `url` at your own server, for example `https://ntfy.example.com/my-topic`. If the topic needs auth, add `token = "tk_..."`, which is sent as a Bearer token.
+
+Alerts come from your PC, so your phone only gets them while the PC is on and awake.
+
+## Webhooks
+
+A `webhook` channel sends each alert as an HTTP `POST` with a JSON body to any URL you give it:
+
+```toml
+[[notify]]
+type = "webhook"
+url = "https://example.com/your-webhook"
+```
+
+Body (`Content-Type: application/json`):
+
+```json
+{
+  "symbol": "MU",
+  "kind": "rsi",
+  "condition": "below",
+  "value": "28.4",
+  "threshold": "30",
+  "message": "MU RSI(14) crossed below 30 (Current: 28.4)",
+  "time": "2026-12-14T15:05:00Z"
+}
+```
+
+- `kind` is `price`, `rsi`, `macd_signal` or `macd_zero`.
+- `value` and `threshold` are strings, so decimals stay exact.
+- For MACD rules, `value` is MACD − signal (for `macd_signal`) or the MACD line (for `macd_zero`), and `threshold` is `0`.
+
+How to set one up:
+- **Try it first:** open [webhook.site](https://webhook.site), copy your unique URL into `url`, run `tickwatch.exe --test-notify`, and watch the request arrive.
+- **Home Assistant:** create an automation with a **Webhook** trigger and use `http://<your-ha>:8123/api/webhook/<webhook_id>` as `url`. The fields are available as `trigger.json.symbol`, `trigger.json.message`, and so on.
+- **n8n / Make / Zapier:** add a "Webhook" trigger node, paste its URL, and route the alert anywhere (email, Telegram, a spreadsheet…).
+- **Discord / Slack:** their incoming webhooks expect their own JSON shape (`content` / `text`), so they won't accept this payload directly. Put n8n or Make in between, or use ntfy.
+
+You can add as many `[[notify]]` blocks as you like. Each alert goes to all of them, and a failing channel is logged to `alerts.log` (without its URL) without affecting the others.
 
 ## Windows Task Scheduler (recommended: `--once`)
 
