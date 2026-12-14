@@ -33,7 +33,7 @@ pub fn rsi(closes: &[f64], period: usize) -> Option<f64> {
     }
     Some(match (gain, loss) {
         (g, l) if l == 0.0 && g == 0.0 => 50.0,
-        (_, l) if l == 0.0 => 100.0,
+        (_, 0.0) => 100.0,
         (g, l) => 100.0 - 100.0 / (1.0 + g / l),
     })
 }

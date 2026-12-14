@@ -2,6 +2,7 @@ use crate::config::{Channel, Condition, Kind, exe_dir};
 use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
 use rust_decimal::Decimal;
+use reqwest::header::HeaderValue;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
@@ -42,6 +43,8 @@ pub async fn push(http: &reqwest::Client, channels: &[Channel], title: &str, tex
     for ch in channels {
         let (name, req) = match ch {
             Channel::Ntfy { url, token } => {
+                // from_bytes: header values from `&str` must be ASCII, list names may not be.
+                let title = HeaderValue::from_bytes(title.as_bytes()).unwrap_or_else(|_| HeaderValue::from_static("TickWatch"));
                 let mut req = http.post(url).header("Title", title).header("Tags", tag).body(text.to_string());
                 if let Some(t) = token {
                     req = req.bearer_auth(t);
@@ -87,6 +90,27 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[tokio::test]
+    async fn ntfy_accepts_non_ascii_title() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/t", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = vec![0; 8192];
+            let mut req = Vec::new();
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = sock.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+            }
+            sock.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+            req
+        });
+        let ch = [Channel::Ntfy { url, token: None }];
+        push(&reqwest::Client::new(), &ch, "TickWatch: Ações", "x", "tag", &Value::Null).await;
+        let req = server.join().unwrap();
+        assert!(req.windows("Ações".len()).any(|w| w == "Ações".as_bytes()), "title header was sent");
+    }
 
     #[tokio::test]
     async fn webhook_posts_alert_json() {

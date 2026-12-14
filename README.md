@@ -97,7 +97,7 @@ MACD crossed above signal: NVDA 0.42 vs signal 0.31
 All 2 rules met: MU (RSI 28.1, MACD 0.42 vs signal 0.31)    (all)
 ```
 
-Daily candles are cached in `history.json` next to the exe, so history is requested once per symbol per day and every other run is a single quote request. Delete the file to force a refresh.
+Daily candles are cached in `history.json` next to the exe, so history is requested once per symbol per day and every other run is a single quote request. Delete the file to force a refresh. The first run of each day downloads one history per symbol, so with a big list it can take a while: keep Task Scheduler on **Do not start a new instance** (see below). A list needs at least one enabled rule; use `enabled = false` on the list to switch it off.
 
 ## Phone notifications (ntfy)
 

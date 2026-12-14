@@ -141,8 +141,8 @@ fn parse(text: &str) -> Result<Config> {
         if l.name.trim().is_empty() || !names.insert(l.name.clone()) {
             bail!("list names must be non-empty and unique (got {:?})", l.name);
         }
-        if l.symbols.is_empty() || l.rules.is_empty() {
-            bail!("list {} needs symbols and rules", l.name);
+        if l.symbols.is_empty() || !l.rules.iter().any(|r| r.enabled) {
+            bail!("list {} needs symbols and at least one enabled rule (or set enabled = false on the list)", l.name);
         }
         let mut seen = HashSet::new();
         l.symbols.iter_mut().for_each(|s| s.make_ascii_uppercase());
@@ -206,7 +206,8 @@ mod tests {
         let no_symbols = format!("{base}\n[[lists]]\nname = \"X\"\nsymbols = []{LIST_RULE}");
         let dup = format!("{base}{LIST}{LIST_RULE}{LIST}{LIST_RULE}");
         let no_target = format!("{base}{LIST}\n[[lists.rules]]\nkind = \"rsi\"\ncondition = \"below\"\n");
-        for bad in [no_rules, no_symbols, dup, no_target] {
+        let all_off = format!("{base}{LIST}{LIST_RULE}enabled = false\n");
+        for bad in [no_rules, no_symbols, dup, no_target, all_off] {
             assert!(parse(&bad).is_err());
         }
     }

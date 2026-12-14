@@ -9,7 +9,7 @@ use chrono_tz::Tz;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use yfinance_rs::{HistoryBuilder, Interval, Range, YfClient};
 
 struct Indicators {
@@ -84,19 +84,22 @@ pub async fn run_once(
     let tz = cfg.market_hours.timezone;
     let today = now.with_timezone(&tz).date_naive();
     let mut ind: IndicatorMap = HashMap::new();
+    hist.retain(|s, _| need.contains(s));
     for sym in need {
-        if !history::is_fresh(hist, &sym, today) {
+        let fetched = if history::is_fresh(hist, &sym, today) {
+            None
+        } else {
             match daily_candles(client, &sym, tz).await {
-                Ok(c) => history::store(hist, &sym, today, c),
+                Ok(c) => Some(c),
                 Err(e) => {
                     log(&format!("{sym}: history fetch failed: {e:#}"));
                     ind.insert(sym, None);
                     continue;
                 }
             }
-        }
+        };
         let live = prices.get(&sym).and_then(|(p, _)| p.to_f64());
-        let closes = history::with_live(&hist[&sym].closes, live);
+        let closes = history::closes(hist, &sym, today, live, fetched);
         ind.insert(sym, Some(Indicators { rsi: rsi(&closes, 14), macd: macd(&closes) }));
     }
 
@@ -153,6 +156,8 @@ pub async fn run_once(
         }
         push(http, &cfg.notify, &d.title, &d.text, "bar_chart", &d.payload).await;
     }
+    let keys = config_keys(cfg);
+    state.retain(|k, _| keys.contains(k));
     Ok(())
 }
 
@@ -180,7 +185,6 @@ fn list_hits(
     if rules.is_empty() {
         return hits;
     }
-    let signature = rules.iter().map(|r| state::sig(r)).collect::<Vec<_>>().join(",");
     'sym: for sym in &l.symbols {
         let mut measured = Vec::new();
         for (ri, r) in rules.iter().enumerate() {
@@ -194,7 +198,7 @@ fn list_hits(
             };
             let past = is_past(r.condition, m.metric, m.threshold);
             if l.match_mode == Match::Each {
-                let st = state.entry(format!("list:{}|{}", l.name, state::key(&rule))).or_default();
+                let st = state.entry(each_key(l, &rule)).or_default();
                 if evaluate(past, m.metric, st, now, cooldown) {
                     hits.push(Hit { ri, symbol: sym.clone(), m });
                 }
@@ -204,13 +208,36 @@ fn list_hits(
         }
         if l.match_mode == Match::All {
             let all_past = measured.iter().all(|(_, past, _)| *past);
-            let st = state.entry(format!("list:{}|{}|all|{}", l.name, sym, signature)).or_default();
+            let st = state.entry(all_key(l, sym, rules)).or_default();
             if evaluate(all_past, Decimal::ZERO, st, now, cooldown) {
                 hits.extend(measured.into_iter().map(|(ri, _, m)| Hit { ri, symbol: sym.clone(), m }));
             }
         }
     }
     hits
+}
+
+/// State key of one (symbol, rule) pair of an `each` list; `rule.symbol` is already filled in.
+fn each_key(l: &List, rule: &Rule) -> String {
+    format!("list:{}|{}", l.name, state::key(rule))
+}
+
+/// State key of one symbol of an `all` list; editing any rule changes it.
+fn all_key(l: &List, sym: &str, rules: &[&Rule]) -> String {
+    format!("list:{}|{}|all|{}", l.name, sym, rules.iter().map(|r| state::sig(r)).collect::<Vec<_>>().join(","))
+}
+
+/// Every state key the config can produce, enabled or not, so toggling `enabled` keeps the state.
+fn config_keys(cfg: &Config) -> HashSet<String> {
+    let mut keys: HashSet<String> = cfg.rules.iter().map(state::key).collect();
+    for l in &cfg.lists {
+        let enabled: Vec<&Rule> = l.rules.iter().filter(|r| r.enabled).collect();
+        for sym in &l.symbols {
+            keys.insert(all_key(l, sym, &enabled));
+            keys.extend(l.rules.iter().map(|r| each_key(l, &Rule { symbol: sym.clone(), ..r.clone() })));
+        }
+    }
+    keys
 }
 
 /// One notification per list: text (toast / ntfy) and webhook JSON.
@@ -496,6 +523,37 @@ mod tests {
         let mut edited = list(Match::All, &["MU"], vec![rule(Kind::Rsi, Condition::Below, Some(35))]);
         edited.name = "Semis".into();
         assert_eq!(run(&edited, &ind(&[("MU", 20.0)]), &mut state, 20).len(), 1, "edited rules reset the state");
+    }
+
+    #[test]
+    fn config_keys_cover_everything_list_hits_writes() {
+        let mut r = rule(Kind::Rsi, Condition::Below, Some(30));
+        r.enabled = true;
+        let mut off = rule(Kind::MacdSignal, Condition::Above, None);
+        off.enabled = false;
+        for mode in [Match::Each, Match::All] {
+            let l = list(mode, &["MU", "AMD"], vec![r.clone(), off.clone()]);
+            let mut state = State::new();
+            let active = [&l.rules[0]];
+            list_hits(&l, &active, &Prices::new(), &ind(&[("MU", 20.0), ("AMD", 20.0)]), &mut state, t(0), Duration::minutes(0));
+            assert!(!state.is_empty());
+            let cfg_keys = config_keys(&Config {
+                mode: crate::config::Mode::Once,
+                poll_interval_seconds: 60,
+                cooldown_minutes: 0,
+                market_hours: MarketHours {
+                    enabled: false,
+                    timezone: chrono_tz::UTC,
+                    open: NaiveTime::MIN,
+                    close: NaiveTime::MIN,
+                    weekdays_only: false,
+                },
+                rules: vec![],
+                lists: vec![l],
+                notify: vec![],
+            });
+            assert!(state.keys().all(|k| cfg_keys.contains(k)), "{state:?} vs {cfg_keys:?}");
+        }
     }
 
     #[test]
