@@ -53,12 +53,22 @@ pub async fn push(http: &reqwest::Client, channels: &[Channel], title: &str, tex
             }
             Channel::Webhook { url } => ("webhook", http.post(url).json(payload)),
         };
-        let result = async { req.send().await?.error_for_status() }.await;
+        let retry = req.try_clone();
+        let mut result = send(req).await;
+        if let (Err(_), Some(req)) = (&result, retry) {
+            // One retry: a few seconds of ntfy.sh downtime must not lose the alert for good.
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            result = send(req).await;
+        }
         if let Err(e) = result {
             // without_url: topic names and webhook URLs are secrets, keep them out of the log.
             log(&format!("{name} push failed: {}", e.without_url()));
         }
     }
+}
+
+async fn send(req: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
+    req.send().await?.error_for_status()
 }
 
 /// Shows a toast under PowerShell's AppUserModelID, so no shortcut registration is needed.

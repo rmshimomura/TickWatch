@@ -2,7 +2,6 @@ use crate::config::Rule;
 use crate::notifier::log;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -11,8 +10,6 @@ use std::path::Path;
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct RuleState {
     pub last_triggered_at: Option<DateTime<Utc>>,
-    /// The rule's metric: price for price rules, the indicator value otherwise.
-    pub last_seen_price: Option<Decimal>,
     /// Set when the rule fires; cleared once the metric is back on the other side of the target.
     pub triggered_active: bool,
 }
@@ -47,4 +44,21 @@ pub fn save<T: Serialize>(path: &Path, state: &T) -> Result<()> {
     std::fs::write(&tmp, serde_json::to_string_pretty(state)?)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_then_load_round_trips_and_bad_file_is_empty() {
+        let path = std::env::temp_dir().join("tickwatch-state-test.json");
+        let mut s = State::new();
+        s.insert("MU|Price|Above|200".into(), RuleState { triggered_active: true, ..Default::default() });
+        save(&path, &s).unwrap();
+        assert!(load::<State>(&path)["MU|Price|Above|200"].triggered_active);
+        std::fs::write(&path, "{broken").unwrap();
+        assert!(load::<State>(&path).is_empty());
+        std::fs::remove_file(&path).unwrap();
+    }
 }

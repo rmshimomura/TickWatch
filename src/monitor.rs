@@ -83,6 +83,12 @@ pub async fn run_once(
     need.dedup();
     let tz = cfg.market_hours.timezone;
     let today = now.with_timezone(&tz).date_naive();
+    // A quote dated before today is a holiday's repeated close: not a new daily candle for the indicators.
+    let traded_today: HashSet<String> = quotes
+        .iter()
+        .filter(|q| q.as_of.is_none_or(|t| t.with_timezone(&tz).date_naive() == today))
+        .map(|q| q.instrument.symbol.as_str().to_uppercase())
+        .collect();
     let mut ind: IndicatorMap = HashMap::new();
     hist.retain(|s, _| need.contains(s));
     for sym in need {
@@ -98,7 +104,7 @@ pub async fn run_once(
                 }
             }
         };
-        let live = prices.get(&sym).and_then(|(p, _)| p.to_f64());
+        let live = prices.get(&sym).filter(|_| traded_today.contains(&sym)).and_then(|(p, _)| p.to_f64());
         let closes = history::closes(hist, &sym, today, live, fetched);
         ind.insert(sym, Some(Indicators { rsi: rsi(&closes, 14), macd: macd(&closes) }));
     }
@@ -125,7 +131,7 @@ pub async fn run_once(
             continue;
         };
         let st = state.entry(state::key(r)).or_default();
-        if evaluate(is_past(r.condition, m.metric, m.threshold), m.metric, st, now, cooldown) {
+        if evaluate(is_past(r.condition, m.metric, m.threshold), st, now, cooldown) {
             log(&format!("ALERT {}", m.msg));
             if let Err(e) = notify("TickWatch alert", &m.msg) {
                 log(&format!("toast failed: {e:#}"));
@@ -199,7 +205,7 @@ fn list_hits(
             let past = is_past(r.condition, m.metric, m.threshold);
             if l.match_mode == Match::Each {
                 let st = state.entry(each_key(l, &rule)).or_default();
-                if evaluate(past, m.metric, st, now, cooldown) {
+                if evaluate(past, st, now, cooldown) {
                     hits.push(Hit { ri, symbol: sym.clone(), m });
                 }
             } else {
@@ -209,7 +215,7 @@ fn list_hits(
         if l.match_mode == Match::All {
             let all_past = measured.iter().all(|(_, past, _)| *past);
             let st = state.entry(all_key(l, sym, rules)).or_default();
-            if evaluate(all_past, Decimal::ZERO, st, now, cooldown) {
+            if evaluate(all_past, st, now, cooldown) {
                 hits.extend(measured.into_iter().map(|(ri, _, m)| Hit { ri, symbol: sym.clone(), m }));
             }
         }
@@ -380,8 +386,7 @@ pub fn is_past(cond: Condition, metric: Decimal, threshold: Decimal) -> bool {
 
 /// Fires when `past` is true, the rule is armed and the cooldown has passed.
 /// The rule re-arms only once `past` goes false.
-pub fn evaluate(past: bool, metric: Decimal, st: &mut RuleState, now: DateTime<Utc>, cooldown: Duration) -> bool {
-    st.last_seen_price = Some(metric);
+pub fn evaluate(past: bool, st: &mut RuleState, now: DateTime<Utc>, cooldown: Duration) -> bool {
     if !past {
         st.triggered_active = false;
         return false;
@@ -409,7 +414,7 @@ mod tests {
     }
 
     fn ev(cond: Condition, metric: i64, threshold: i64, st: &mut RuleState, now: DateTime<Utc>, cd: Duration) -> bool {
-        evaluate(is_past(cond, d(metric), d(threshold)), d(metric), st, now, cd)
+        evaluate(is_past(cond, d(metric), d(threshold)), st, now, cd)
     }
 
     #[test]
@@ -420,7 +425,6 @@ mod tests {
         assert!(!ev(Condition::Above, 205, 200, &mut st, t(5), cd), "no re-fire while past");
         assert!(!ev(Condition::Above, 199, 200, &mut st, t(10), cd), "cross back re-arms");
         assert!(ev(Condition::Above, 200, 200, &mut st, t(15), cd), "fires again");
-        assert_eq!(st.last_seen_price, Some(d(200)));
     }
 
     #[test]
@@ -554,6 +558,24 @@ mod tests {
             });
             assert!(state.keys().all(|k| cfg_keys.contains(k)), "{state:?} vs {cfg_keys:?}");
         }
+    }
+
+    #[test]
+    fn price_and_macd_zero_rules_are_measured() {
+        let prices: Prices = [("MU".to_string(), (Decimal::new(20550, 2), "USD".to_string()))].into();
+        let mut r = rule(Kind::Price, Condition::Above, Some(200));
+        r.symbol = "MU".into();
+        let m = measure(&r, &prices, &IndicatorMap::new()).unwrap();
+        assert_eq!(m.msg, "MU crossed above $200.00 (Current: $205.50)");
+        assert!(is_past(r.condition, m.metric, m.threshold));
+        r.symbol = "AMD".into();
+        assert!(measure(&r, &prices, &IndicatorMap::new()).is_none(), "no quote, no measure");
+
+        let mut z = rule(Kind::MacdZero, Condition::Above, None);
+        z.symbol = "MU".into();
+        let m = measure(&z, &prices, &ind(&[("MU", 50.0)])).unwrap();
+        assert_eq!(m.msg, "MU MACD crossed above zero (MACD 0.42)");
+        assert!(is_past(z.condition, m.metric, m.threshold));
     }
 
     #[test]

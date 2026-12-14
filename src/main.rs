@@ -71,13 +71,43 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Toast plus every push channel, so a failing run (bad config, Yahoo down) is not silent.
+async fn report_error(http: &reqwest::Client, channels: &[config::Channel], e: &anyhow::Error) {
+    let msg = format!("{e:#}");
+    if let Err(err) = notifier::notify("TickWatch error", &msg) {
+        log(&format!("toast failed: {err:#}"));
+    }
+    let payload = serde_json::json!({ "type": "error", "message": msg, "time": chrono::Utc::now() });
+    notifier::push(http, channels, "TickWatch error", &msg, "warning", &payload).await;
+}
+
 async fn run(cli: Cli) -> Result<()> {
     let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?;
     if cli.test_notify {
         return test_notify(&http, cli.config).await;
     }
-    let cfg = config::load(cli.config)?;
-    let mode = match (cli.once, cli.watch) {
+    // Held until exit; the OS drops it on a crash too. Two copies would overwrite each other's state.json.
+    let lock = std::fs::OpenOptions::new().create(true).write(true).open(config::exe_dir().join("tickwatch.lock"))?;
+    if lock.try_lock().is_err() {
+        log("another TickWatch is already running, exiting");
+        return Ok(());
+    }
+    let cfg = match config::load(cli.config) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            report_error(&http, &[], &e).await;
+            return Err(e);
+        }
+    };
+    let result = poll(&http, &cfg, cli.once, cli.watch).await;
+    if let Err(e) = &result {
+        report_error(&http, &cfg.notify, e).await;
+    }
+    result
+}
+
+async fn poll(http: &reqwest::Client, cfg: &config::Config, once: bool, watch: bool) -> Result<()> {
+    let mode = match (once, watch) {
         (true, _) => Mode::Once,
         (_, true) => Mode::Watch,
         _ => cfg.mode,
@@ -91,7 +121,7 @@ async fn run(cli: Cli) -> Result<()> {
     match mode {
         Mode::Once => {
             log("run --once");
-            monitor::run_once(&client, &http, &cfg, &mut state, &mut hist).await?;
+            monitor::run_once(&client, http, cfg, &mut state, &mut hist).await?;
             // State first: a failed cache write must not make fired alerts repeat.
             let saved = state::save(&state_path, &state);
             if let Err(e) = state::save(&hist_path, &hist) {
@@ -104,10 +134,11 @@ async fn run(cli: Cli) -> Result<()> {
             let mut tick = tokio::time::interval(Duration::from_secs(cfg.poll_interval_seconds.max(1)));
             // After the PC wakes from sleep, poll once instead of bursting the missed ticks.
             tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            let mut last_err = String::new();
             loop {
                 tokio::select! {
                     _ = tick.tick() => {
-                        let result = match monitor::run_once(&client, &http, &cfg, &mut state, &mut hist).await {
+                        let result = match monitor::run_once(&client, http, cfg, &mut state, &mut hist).await {
                             Ok(()) => {
                                 if let Err(e) = state::save(&hist_path, &hist) {
                                     log(&format!("history.json not saved: {e:#}"));
@@ -116,8 +147,16 @@ async fn run(cli: Cli) -> Result<()> {
                             }
                             Err(e) => Err(e),
                         };
-                        if let Err(e) = result {
-                            log(&format!("error: {e:#}"));
+                        match result {
+                            Ok(()) => last_err.clear(),
+                            Err(e) => {
+                                log(&format!("error: {e:#}"));
+                                // Notify once per distinct error, not every poll of an outage.
+                                if last_err != format!("{e:#}") {
+                                    report_error(http, &cfg.notify, &e).await;
+                                    last_err = format!("{e:#}");
+                                }
+                            }
                         }
                     }
                     _ = tokio::signal::ctrl_c() => {

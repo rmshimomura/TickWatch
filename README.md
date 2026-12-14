@@ -13,7 +13,7 @@ RSI and MACD use daily candles. Rules can be set one by one, or applied to a who
 ## TL;DR
 
 1. **First time:** run `.\update.ps1` (builds the exe and copies it to `C:\Tools\TickWatch`, creating the folder if needed). Copy `config-example.toml` to `C:\Tools\TickWatch\config.toml`, edit it there, run `tickwatch.exe --test-notify`, and create the [Task Scheduler](#windows-task-scheduler-recommended---once) task once.
-2. **Change a list or rules:** edit `C:\Tools\TickWatch\config.toml`. The next run picks it up.
+2. **Change a list or rules:** edit `C:\Tools\TickWatch\config.toml`. The next `--once` run picks it up; with `--watch`, restart it (it reads the config only at start). If the config is broken you get an error notification.
 3. **New version of the program:** change the code here, then run `.\update.ps1` again. Only the exe is replaced.
 
 ## Install
@@ -160,7 +160,7 @@ Body (`Content-Type: application/json`):
 
 - `type` is `"rule"` for a single-rule alert (the body above) and `"list"` for a list digest, whose body is
   `{"type": "list", "list": "Semis", "match": "each", "message": "...", "time": "...", "alerts": [...]}`.
-  Each item in `alerts` has the single-rule fields above.
+  Each item in `alerts` has the single-rule fields above. A failing run sends `{"type": "error", "message": "...", "time": "..."}`.
 - `kind` is `price`, `rsi`, `macd_signal` or `macd_zero`.
 - `value` and `threshold` are strings, so decimals stay exact.
 - For MACD rules, `value` is MACD − signal (for `macd_signal`) or the MACD line (for `macd_zero`), and `threshold` is `0`.
@@ -171,7 +171,11 @@ How to set one up:
 - **n8n / Make / Zapier:** add a "Webhook" trigger node, paste its URL, and route the alert anywhere (email, Telegram, a spreadsheet…).
 - **Discord / Slack:** their incoming webhooks expect their own JSON shape (`content` / `text`), so they won't accept this payload directly. Put n8n or Make in between, or use ntfy.
 
-You can add as many `[[notify]]` blocks as you like. Each alert goes to all of them, and a failing channel is logged to `alerts.log` (without its URL) without affecting the others.
+You can add as many `[[notify]]` blocks as you like. Each alert goes to all of them, and a failing channel is retried once, then logged to `alerts.log` (without its URL) without affecting the others.
+
+## Error notifications
+
+If a run fails (broken `config.toml`, Yahoo unreachable), you get a **TickWatch error** toast, plus a push to every `[[notify]]` channel once the config has loaded. With `--once` that is one notification per failed run, so a Yahoo outage sends one every 5 minutes. With `--watch` it is once per distinct error. Only one TickWatch runs at a time: a second copy logs "already running" and exits (it uses `tickwatch.lock` next to the exe).
 
 ## Windows Task Scheduler (recommended: `--once`)
 
@@ -189,7 +193,7 @@ You can add as many `[[notify]]` blocks as you like. Each alert goes to all of t
 5. **Conditions** tab: untick "Start the task only if the computer is on AC power" if you're on a laptop.
 6. **Settings** tab: set "If the task is already running" to **Do not start a new instance**.
 
-The `market_hours` block in `config.toml` also skips runs outside 09:30–16:00 ET on weekdays, so a loose trigger is harmless. US market holidays are not skipped, but they cause no duplicate alerts, because prices don't move.
+The `market_hours` block in `config.toml` also skips runs outside 09:30–16:00 ET on weekdays, so a loose trigger is harmless. US market holidays are not skipped, but they cause no duplicate alerts, because prices don't move. On a holiday the stale quote is not added as a new daily candle, so RSI and MACD stay put.
 
 ### Alternative: `--watch` at logon
 

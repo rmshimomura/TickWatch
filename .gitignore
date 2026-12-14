@@ -7,3 +7,4 @@ config.toml
 /docs
 history.json
 history.json.tmp
+tickwatch.lock
