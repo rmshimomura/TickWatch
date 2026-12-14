@@ -12,7 +12,7 @@ RSI and MACD use daily candles. Rules can be set one by one, or applied to a who
 
 ## TL;DR
 
-1. **First time:** run `.\update.ps1` (builds the exe and copies it to `C:\Tools\TickWatch`, creating the folder if needed). Copy `config-example.toml` to `C:\Tools\TickWatch\config.toml`, edit it there, run `tickwatch.exe --test-notify`, and create the [Task Scheduler](#windows-task-scheduler-recommended---once) task once.
+1. **First time:** run `.\update.ps1` (builds the exe and copies it to `C:\Tools\TickWatch`, creating the folder if needed, and creating `config.toml` from `config-example.toml` if there is none). Edit `C:\Tools\TickWatch\config.toml`, run `tickwatch.exe --test-notify`, and create the [Task Scheduler](#windows-task-scheduler-recommended---once) task once.
 2. **Change a list or rules:** edit `C:\Tools\TickWatch\config.toml`. The next `--once` run picks it up; with `--watch`, restart it (it reads the config only at start). If the config is broken you get an error notification.
 3. **New version of the program:** change the code here, then run `.\update.ps1` again. Only the exe is replaced.
 
@@ -42,7 +42,7 @@ The binary is `target\release\tickwatch.exe`. To see log lines in the terminal, 
 
 ### Updating an installed copy
 
-`.\update.ps1` builds a release and copies the exe over the installed one (default folder `C:\Tools\TickWatch`, or pass `-Dest <folder>`). Your `config.toml`, state, cache, log and Task Scheduler task stay as they are. If the copy fails, a scheduled run has the exe open: retry in a few seconds.
+`.\update.ps1` builds a release and copies the exe over the installed one (default folder `C:\Tools\TickWatch`, or pass `-Dest <folder>`). Your `config.toml` (created from the example only if missing), state, cache, log and Task Scheduler task stay as they are. If the copy fails, a scheduled run has the exe open: retry in a few seconds.
 
 ### Publishing a release
 
