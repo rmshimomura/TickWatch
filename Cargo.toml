@@ -1,6 +1,6 @@
 [package]
 name = "tickwatch"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Windows stock price / RSI / MACD alerts as toast, ntfy and webhook notifications"
 license = "MIT"
